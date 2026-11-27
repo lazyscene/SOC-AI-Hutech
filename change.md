@@ -1,4 +1,43 @@
-# Changelog (so với commit `ece381e`)
+# Changelog (so với commit `a4a6c39`)
+
+- **Branch:** `scene`
+- **Commit trước:** `a4a6c39` — `feat(benchmark): add offline alert triage evaluation module and update change.md`
+- **Mục tiêu:** Khắc phục triệt để lỗi tràn bộ nhớ đệm Wazuh Vulnerability Detection (`vd` / `vd_updater/tmp`), chống lỗi trùng PID sau mất điện, chuẩn hóa mount cấu hình headless và triển khai bộ script Wazuh Active Response custom khớp với `agent/tools/wazuh_tools.py`.
+- **Ràng buộc tuân thủ:** Không chỉnh sửa thư mục `agent/`.
+
+---
+
+## 1. Wazuh Manager Headless & Chống tràn đĩa / sự cố sau mất điện
+
+- `configs/wazuh/ossec.conf`:
+  - Giữ tắt `<vulnerability-detection>` và `<indexer>` (`no`) cho triển khai headless.
+  - Tắt `<logall>` (`no`) để tránh nhân đôi raw log plain text, giữ `<logall_json>yes</logall_json>` phục vụ tra cứu raw JSON (`archives.json`).
+  - Đồng bộ `<executable>` của `isolate-endpoint` và `unisolate-endpoint` sang `isolate-endpoint` / `unisolate-endpoint`.
+- `docker-compose.yml`:
+  - Chuyển bind-mount cấu hình sang `/wazuh-config-mount/etc/...:ro` (cơ chế chính thức của `0-wazuh-init`), bổ sung volume bền vững `wazuh_queue:/var/ossec/queue` và gắn hook `/entrypoint-scripts/10-headless-cleanup.sh:ro`.
+- `configs/wazuh/entrypoint-cleanup.sh`:
+  - Chuẩn hóa quyền `ossec.conf` (`0640`), `local_decoder.xml` & `local_rules.xml` (`0660`).
+  - Tự động dọn cache `queue/vd/*`, `queue/vd_updater/*` khi `vulnerability-detection=no`; dọn `queue/indexer` và tạo `filebeat/down` trong s6 khi `indexer=no`.
+  - Xoay dọn file archive xoay vòng cũ hơn `ARCHIVE_RETENTION_DAYS` (mặc định `14` ngày), giữ nguyên `archives.json` active.
+  - Xóa các file `*.pid` tồn đọng trong `/var/ossec/var/run` trước `wazuh-control start` (giữ `*.state`) để ngăn lỗi trùng PID làm bỏ qua `wazuh-analysisd` sau mất điện.
+
+## 2. Wazuh Active Response Custom Scripts (`configs/wazuh/active-response/`)
+
+- Thêm 4 script Python thuần stdlib (`0750`, đọc JSON stdin qua `readline()` tương thích pipe mở của `wazuh-execd`):
+  - `quarantine-file`: Di chuyển tệp nghi vấn vào `/var/ossec/quarantine/` (`0700`), khóa quyền `0000`, ghi `.meta.json` kèm SHA-256, chặn đụng vào đường dẫn hệ thống cốt lõi.
+  - `kill-process`: Dừng tiến trình theo PID/tên (`SIGTERM` → `SIGKILL`), bảo vệ PID `<= 1`, tiến trình tổ tiên, shell chung và daemon hệ thống/Wazuh/Docker.
+  - `isolate-endpoint` & `unisolate-endpoint`: Tạo/gỡ 2 chain `iptables` riêng (`WAZUH_ISO_IN`, `WAZUH_ISO_OUT`) không ảnh hưởng Docker chains; giữ thông loopback, Wazuh Manager (`1514`/`1515`) và SSH quản trị trước khi `DROP` các kết nối còn lại.
+
+## 3. Kiểm thử tự động
+
+- Thêm `tests/test_wazuh_config.py` và `tests/test_wazuh_ar_scripts.py`.
+- Kết quả `python3 -m unittest discover -s tests -v`: **39/39 tests OK**.
+
+---
+
+# Changelog các phiên bản trước
+
+## Changelog (so với commit `ece381e`)
 
 - **Branch:** `scene`
 - **Commit trước:** `ece381e` — `feat(ui): standardize icons to local Lucide bundle and add change.md`
@@ -7,9 +46,7 @@
   - **Feature Freeze trên `agent/`:** Tuyệt đối không chỉnh sửa bất kỳ file nào trong thư mục `agent/` (0 files modified).
   - **Ngôn ngữ:** Python thuần (stdlib + `requests`), không cài thêm thư viện/framework AI ngoài.
 
----
-
-## 1. Cấu trúc thư mục mới `benchmark/`
+### 1. Cấu trúc thư mục mới `benchmark/`
 
 - `benchmark/common.py`:
   - Trình nạp biến môi trường `.env` bằng Python thuần (không dùng thư viện ngoài).
@@ -49,7 +86,7 @@
 
 ---
 
-## 2. Kiểm thử tự động (`tests/test_benchmark_pipeline.py`)
+### 2. Kiểm thử tự động (`tests/test_benchmark_pipeline.py`)
 
 - Xây dựng 4 bộ test suite toàn diện kiểm tra toàn bộ luồng benchmark mà không cần gọi API ngoài hay Ollama:
   1. `TestBenchmarkCommon`: Kiểm tra phân tích timestamp, bộ nạp `.env`, hàm chuẩn hóa verdict và ghi JSONL an toàn.
@@ -59,8 +96,6 @@
 - Kết quả kiểm thử: **32/32 tests PASSED** (toàn bộ 28 test cũ của hệ thống + 4 test suites mới của benchmark).
 
 ---
-
-# Changelog các phiên bản trước
 
 ## Changelog (so với commit `e37db67`)
 

@@ -18,9 +18,11 @@ services:
     volumes:
       - wazuh_logs:/var/ossec/logs
       - wazuh_etc:/var/ossec/etc
-      - ./configs/wazuh/local_decoder.xml:/var/ossec/etc/decoders/local_decoder.xml:ro
-      - ./configs/wazuh/local_rules.xml:/var/ossec/etc/rules/local_rules.xml:ro
-      - ./configs/wazuh/ossec.conf:/var/ossec/etc/ossec.conf:ro
+      - wazuh_queue:/var/ossec/queue
+      - ./configs/wazuh/local_decoder.xml:/wazuh-config-mount/etc/decoders/local_decoder.xml:ro
+      - ./configs/wazuh/local_rules.xml:/wazuh-config-mount/etc/rules/local_rules.xml:ro
+      - ./configs/wazuh/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
+      - ./configs/wazuh/entrypoint-cleanup.sh:/entrypoint-scripts/10-headless-cleanup.sh:ro
     logging:
       driver: "json-file"
       options:
@@ -63,3 +65,4 @@ services:
 volumes:
   wazuh_logs:
   wazuh_etc:
+  wazuh_queue:
