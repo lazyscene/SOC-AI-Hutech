@@ -109,6 +109,16 @@ function renderAssetsFromCache(force = false) {
               ).join('') + (a.case_ids.length > 4 ? `<span class="text-[10px] text-muted-foreground">+${a.case_ids.length - 4}</span>` : '') + '</div>'
             : '';
 
+        const qControls = a.quarantined_file_controls || [];
+        let quarantinedChipsHtml = '';
+        if (qControls.length > 0) {
+            const qButtons = qControls.map(q => {
+                const fname = (q.file_path || '').replace(/\\/g, '/').split('/').pop() || q.file_path;
+                return `<button onclick="openDecisionInRoom('${escapeHtml(q.decision_id)}', '${escapeHtml(q.room_id || '')}', '${escapeHtml(q.source_case_id || '')}')" title="${escapeHtml(q.file_path)}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-700 dark:text-purple-300 border border-purple-500/35 font-mono text-[10px] font-semibold transition">${renderIcon('file-lock-2', 'w-3 h-3')}<span>Cách ly: ${escapeHtml(fname)} (${escapeHtml(q.decision_id)})</span></button>`;
+            }).join('');
+            quarantinedChipsHtml = `<div class="flex flex-wrap items-center gap-1 mt-1">${qButtons}</div>`;
+        }
+
         const zebraCls = idx % 2 === 0 ? 'bg-card' : 'bg-muted/25';
         return `
             <tr class="${zebraCls} hover:bg-muted/60 align-top transition-colors">
@@ -117,6 +127,7 @@ function renderAssetsFromCache(force = false) {
                     <div class="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">${escapeHtml(a.id)}</div>
                     ${containmentBadge}
                     ${activeControlLinksHtml}
+                    ${quarantinedChipsHtml}
                 </td>
                 <td class="p-3 font-mono text-foreground">
                     <div>${escapeHtml(ipsList)}</div>

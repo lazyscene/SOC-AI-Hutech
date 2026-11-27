@@ -1,0 +1,176 @@
+#!/usr/bin/python3
+"""Wazuh Active Response script to safely restore a previously quarantined file."""
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+from datetime import datetime
+
+AR_LOG_PATH = os.environ.get("WAZUH_AR_LOG", "/var/ossec/logs/active-responses.log")
+QUARANTINE_DIR = os.environ.get("WAZUH_QUARANTINE_DIR", "/var/ossec/quarantine")
+
+PROTECTED_EXACT = {"/"}
+PROTECTED_PREFIXES = (
+    "/bin/",
+    "/sbin/",
+    "/usr/bin/",
+    "/usr/sbin/",
+    "/lib/",
+    "/lib64/",
+    "/etc/passwd",
+    "/etc/shadow",
+    "/boot/",
+    "/var/ossec/",
+    "/proc/",
+    "/sys/",
+    "/dev/",
+)
+
+
+def log_ar(message: str) -> None:
+    ts = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+    try:
+        os.makedirs(os.path.dirname(AR_LOG_PATH), exist_ok=True)
+        with open(AR_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"{ts} active-response/bin/restore-file: {message}\n")
+    except OSError:
+        pass
+
+
+def is_protected_path(raw_path: str) -> bool:
+    for candidate in (os.path.abspath(raw_path), os.path.realpath(raw_path)):
+        norm = candidate.rstrip("/") or "/"
+        if norm in PROTECTED_EXACT:
+            return True
+        for prefix in PROTECTED_PREFIXES:
+            stripped = prefix.rstrip("/")
+            if norm == stripped or candidate.startswith(prefix):
+                return True
+    return False
+
+
+def extract_target_path(payload: dict) -> str:
+    params = payload.get("parameters") or {}
+    extra_args = params.get("extra_args") or []
+    if len(extra_args) >= 2 and str(extra_args[0]).strip().lower() == "restore":
+        return str(extra_args[1]).strip()
+    if extra_args:
+        return str(extra_args[0]).strip()
+    alert = params.get("alert") or {}
+    syscheck = alert.get("syscheck") or {}
+    return str(syscheck.get("path") or "").strip()
+
+
+def sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def find_quarantine_meta(target: str):
+    if not os.path.isdir(QUARANTINE_DIR):
+        return None, None
+    meta_files = [
+        os.path.join(QUARANTINE_DIR, name)
+        for name in os.listdir(QUARANTINE_DIR)
+        if name.endswith(".meta.json")
+    ]
+    meta_files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    norm_target = os.path.abspath(target)
+    real_target = os.path.realpath(target)
+    for meta_path in meta_files:
+        try:
+            with open(meta_path, "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except Exception:
+            continue
+        candidates = {
+            str(meta.get("original_path") or "").strip(),
+            str(meta.get("resolved_path") or "").strip(),
+            str(meta.get("quarantined_path") or "").strip(),
+        }
+        if target in candidates or norm_target in candidates or real_target in candidates:
+            return meta_path, meta
+    return None, None
+
+
+def main() -> int:
+    raw = sys.stdin.readline().strip()
+    if not raw:
+        return 0
+    try:
+        payload = json.loads(raw)
+    except Exception as exc:
+        log_ar(f"ERROR invalid stdin JSON: {exc}")
+        return 0
+
+    command = str(payload.get("command") or "").strip().lower()
+    if command == "delete":
+        log_ar("INFO ignoring delete command for restore-file")
+        return 0
+
+    target = extract_target_path(payload)
+    if not target:
+        log_ar("WARNING missing target file path in payload")
+        return 0
+
+    if is_protected_path(target):
+        log_ar(f"REFUSED protected path: {target}")
+        return 0
+
+    meta_path, meta = find_quarantine_meta(target)
+    if not meta:
+        log_ar(f"WARNING no quarantine metadata found for target: {target}")
+        return 0
+
+    q_path = str(meta.get("quarantined_path") or "").strip()
+    dest = str(meta.get("resolved_path") or meta.get("original_path") or target).strip()
+    if not dest or is_protected_path(dest):
+        log_ar(f"REFUSED protected destination path: {dest}")
+        return 0
+
+    if not q_path or not os.path.isfile(q_path):
+        log_ar(f"WARNING quarantined file missing: {q_path}")
+        return 0
+
+    if os.path.exists(dest):
+        log_ar(f"WARNING destination already exists: {dest}")
+        return 0
+
+    parent_dir = os.path.dirname(dest)
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+
+    os.chmod(q_path, 0o600)
+    shutil.move(q_path, dest)
+
+    try:
+        raw_mode = str(meta.get("original_mode") or "0o644")
+        mode_val = int(raw_mode, 8) & 0o777
+    except Exception:
+        mode_val = 0o644
+    os.chmod(dest, mode_val)
+
+    restored_hash = sha256_file(dest)
+    expected_hash = str(meta.get("sha256") or "").strip()
+    if expected_hash and restored_hash != expected_hash:
+        log_ar(f"WARNING sha256 mismatch on restore for {dest}: expected={expected_hash} actual={restored_hash}")
+
+    try:
+        os.remove(meta_path)
+    except OSError:
+        pass
+
+    log_ar(f"RESTORED {q_path} -> {dest} (sha256={restored_hash})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

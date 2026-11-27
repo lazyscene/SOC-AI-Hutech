@@ -1720,6 +1720,142 @@ class TestCaseManagement(unittest.TestCase):
             self.assertNotIn("192.168.63.249", STATE["stats"]["blocked_ips"])
             self.assertTrue(any(a["action"] == "CONTROL_EXPIRED" and a["decision_id"] == blk_id for a in STATE["control_audit_logs"]))
 
+    def test_quarantine_file_decision_reconciliation_human_gate_restore_reapply_and_drift(self):
+        """Đồng bộ QUARANTINE_FILE (Linux 002 & Windows 003), AI chỉ đề xuất khôi phục, Human Gate -> !restore-file, Reapply -> !quarantine-file, Drift"""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        ensure_default_rooms()
+        ensure_default_assets()
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        win_file = r"C:\Users\victim2\Downloads\report.exe"
+        lin_file = "/var/www/html/fp_script.php"
+
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch):
+            c_win = ingest_alert_into_case({
+                "source": "Wazuh FIM",
+                "level": 10,
+                "title": "FIM Added on victim-windows-10",
+                "agent_id": "003",
+                "agent_name": "victim-windows-10",
+                "victim_ip": "192.168.45.17",
+                "file_path": win_file,
+                "event_type": "added",
+            })["case"]
+            execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=win_file,
+                reason="FIM suspect file on Windows",
+                case_id=c_win["id"],
+            )
+            finalize_case_analysis(
+                c_win["id"],
+                verdict="FALSE POSITIVE",
+                summary_text="Admin report tool",
+            )
+            attach_case_to_room("ROOM-0001", c_win["id"])
+
+            overview = get_contingency_rooms_overview()
+            q_ckey = f"FILE_QUARANTINE:003:{win_file}"
+            q_dec = next(
+                (d for d in overview["decisions"] if d.get("control_key") == q_ckey and d["status"] == "ACTIVE"),
+                None,
+            )
+            self.assertIsNotNone(q_dec)
+            self.assertEqual(q_dec["action_type"], "QUARANTINE_FILE")
+            self.assertEqual(q_dec["ttl_seconds"], 0)
+            self.assertEqual(q_dec["source_case_id"], c_win["id"])
+
+            assets = get_assets_with_case_counts()
+            win_asset = next(a for a in assets if a.get("agent_id") == "003")
+            self.assertTrue(
+                any(qc["decision_id"] == q_dec["id"] and qc["file_path"] == win_file for qc in win_asset.get("quarantined_file_controls", []))
+            )
+
+            # AI calling tool_room_revert_decision ONLY creates proposal (does NOT call !restore-file)
+            dispatched.clear()
+            with patch(
+                "core.contingency_room.call_ollama",
+                side_effect=[
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "function": {
+                                    "name": "tool_room_revert_decision",
+                                    "arguments": {
+                                        "decision_id": q_ckey,
+                                        "reason": "File la cong cu noi bo hop le (False Positive)",
+                                    },
+                                }
+                            }],
+                        }
+                    },
+                    {"message": {"role": "assistant", "content": f"Da tao de xuat khoi phuc file cho {q_dec['id']}."}},
+                ],
+            ):
+                ok_msg, _, _ = post_room_message("ROOM-0001", {
+                    "sender": "SOC Commander",
+                    "text": "@ai de xuat khoi phuc file report.exe tren 003",
+                    "case_id": c_win["id"],
+                    "ask_ai": True,
+                    "async_ai": False,
+                })
+                self.assertTrue(ok_msg)
+
+            self.assertFalse(any(cmd == "!restore-file" for _, cmd, _ in dispatched))
+            live_q = next(d for d in STATE["tactical_decisions"] if d["id"] == q_dec["id"])
+            self.assertEqual(live_q["status"], "ACTIVE")
+            self.assertIsNotNone(live_q.get("pending_revert_proposal"))
+            self.assertIn(win_file, STATE["endpoint_containment"]["003"]["quarantined_files"])
+
+            # Human confirms revert -> dispatches !restore-file & updates containment
+            ok_rev, rev_res, _ = revert_tactical_decision(
+                q_dec["id"],
+                reason="Xac minh False Positive, khoi phuc cho IT Ops",
+                actor="SOC Commander",
+            )
+            self.assertTrue(ok_rev)
+            self.assertEqual(rev_res["decision"]["status"], "REVERTED")
+            self.assertIn(("003", "!restore-file", ["restore", win_file]), dispatched)
+            self.assertNotIn(win_file, STATE["endpoint_containment"]["003"]["quarantined_files"])
+            self.assertFalse(STATE["endpoint_containment"]["003"]["file_quarantined"])
+
+            # Reapply -> dispatches !quarantine-file & restores ACTIVE control
+            dispatched.clear()
+            ok_reapply, reapply_res, _ = reapply_tactical_decision(q_dec["id"], reason="Can cach ly lai de quet them")
+            self.assertTrue(ok_reapply)
+            self.assertEqual(reapply_res["decision"]["status"], "ACTIVE")
+            self.assertIn(("003", "!quarantine-file", ["quarantine", win_file]), dispatched)
+            self.assertIn(win_file, STATE["endpoint_containment"]["003"]["quarantined_files"])
+
+            # Linux agent manual QUARANTINE_FILE -> transition UNISOLATED (FILE QUARANTINED) -> RESTORED / NORMAL -> Drift test
+            ok_lin, lin_res, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "QUARANTINE_FILE",
+                "target": f"002|{lin_file}",
+                "reason": "Cach ly script nghi ngo tren Linux",
+            })
+            self.assertTrue(ok_lin)
+            self.assertEqual(lin_res["decision"]["ttl_seconds"], 0)
+            ok_rev_lin, _, _ = revert_tactical_decision(lin_res["decision"]["id"], reason="Khoi phuc script Linux")
+            self.assertTrue(ok_rev_lin)
+            self.assertEqual(STATE["endpoint_containment"]["002"]["isolation_status"], "RESTORED / NORMAL")
+
+            # Drift reconciliation: external removal from quarantined_files marks ACTIVE decision REVERTED
+            STATE["endpoint_containment"]["003"]["quarantined_files"].clear()
+            ov_drift = get_contingency_rooms_overview()
+            q_drifted = next(d for d in ov_drift["decisions"] if d["id"] == q_dec["id"])
+            self.assertEqual(q_drifted["status"], "REVERTED")
+            self.assertEqual(q_drifted["drift_status"], "DRIFT_FILE_RESTORED")
+
 
 if __name__ == "__main__":
     unittest.main()

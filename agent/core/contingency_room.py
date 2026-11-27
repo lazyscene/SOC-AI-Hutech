@@ -27,6 +27,7 @@ VALID_DECISION_TYPES = {
     "BLOCK_IP",
     "ISOLATE_ENDPOINT",
     "RELEASE_ENDPOINT",
+    "QUARANTINE_FILE",
     "FLAG_ASSET",
     "CLOSE_CASE",
 }
@@ -113,12 +114,30 @@ def _is_isolated_status(status: Any) -> bool:
     return str(status or "").strip().upper() in _ISOLATED_STATUSES
 
 
+def _parse_quarantine_target(target: str) -> Tuple[str, str]:
+    raw = str(target or "").strip()
+    if "|" not in raw:
+        return "", raw
+    aid, fpath = raw.split("|", 1)
+    clean_aid = aid.replace("agent:", "").strip()
+    return clean_aid, fpath.strip()
+
+
+def _format_quarantine_basename(file_path: str) -> str:
+    clean = str(file_path or "").strip().replace("\\", "/")
+    base = clean.rsplit("/", 1)[-1].strip() if clean else ""
+    return base or str(file_path or "").strip()
+
+
 def _make_control_key(action_type: str, target: str) -> str:
     act = str(action_type or "").strip().upper()
     tgt = str(target or "").strip()
     if act in ("ISOLATE_ENDPOINT", "RELEASE_ENDPOINT"):
         clean_aid = tgt.replace("agent:", "").strip()
         return f"ENDPOINT_ISOLATION:{clean_aid}"
+    if act == "QUARANTINE_FILE":
+        clean_aid, fpath = _parse_quarantine_target(tgt)
+        return f"FILE_QUARANTINE:{clean_aid}:{fpath}"
     if act == "BLOCK_IP":
         return f"FIREWALL_BLOCK:{tgt}"
     if act == "FLAG_ASSET":
@@ -130,6 +149,7 @@ def _make_control_key(action_type: str, target: str) -> str:
 
 def _default_ttl_for_action(action_type: str) -> int:
     act = str(action_type or "").strip().upper()
+    # QUARANTINE_FILE defaults to 0 (no auto-restore of quarantined malware on TTL expiry)
     if act in ("BLOCK_IP", "ISOLATE_ENDPOINT", "RELEASE_ENDPOINT"):
         return DEFAULT_CONTROL_TTL_SECONDS
     return 0
@@ -200,6 +220,27 @@ def _find_matching_cases_for_control(action_type: str, target: str) -> List[Dict
                 or is_ip_matching_agent(cip, clean_aid, c)
                 or any(mapped in agent_ips for mapped in nat_map.get(cip, []))
                 for cip in cand_ips
+            ):
+                matched.append(c)
+        return matched
+
+    if act == "QUARANTINE_FILE":
+        clean_aid, fpath = _parse_quarantine_target(tgt)
+        fpath_lower = fpath.lower()
+        for c in cases:
+            if clean_aid and str(c.get("agent_id") or "").strip() != clean_aid:
+                continue
+            alert_paths = [
+                str(a.get("file_path") or "").strip().lower()
+                for a in (c.get("incident_alerts") or [])
+                if isinstance(a, dict) and a.get("file_path")
+            ]
+            acts = " ".join(str(x) for x in (c.get("actions_taken") or [])).lower()
+            title_l = str(c.get("title") or "").lower()
+            if fpath_lower and (
+                fpath_lower in alert_paths
+                or fpath_lower in acts
+                or fpath_lower in title_l
             ):
                 matched.append(c)
         return matched
@@ -397,6 +438,27 @@ def _record_control_audit(
     return entry
 
 
+def _infer_source_case_for_quarantined_file_locked(agent_id: str, file_path: str, ep_rec: Dict[str, Any]) -> str:
+    clean_aid = str(agent_id or "").strip()
+    clean_fpath = str(file_path or "").strip()
+    q_cases = ep_rec.get("quarantined_file_cases") if isinstance(ep_rec.get("quarantined_file_cases"), dict) else {}
+    for k, cid in q_cases.items():
+        if str(k).strip().lower() == clean_fpath.lower() and str(cid or "").strip():
+            return str(cid).strip()
+    fpath_lower = clean_fpath.lower()
+    for c in STATE.get("cases", []):
+        if not isinstance(c, dict):
+            continue
+        if clean_aid and str(c.get("agent_id") or "").strip() != clean_aid:
+            continue
+        for a in (c.get("incident_alerts") or []):
+            if isinstance(a, dict) and str(a.get("file_path") or "").strip().lower() == fpath_lower:
+                return str(c.get("id") or "")
+        if fpath_lower and fpath_lower in str(c.get("title") or "").lower():
+            return str(c.get("id") or "")
+    return str(ep_rec.get("source_case_id") or "").strip()
+
+
 def _infer_source_case_for_containment_locked(agent_id: str, ep_rec: Dict[str, Any]) -> str:
     clean_aid = str(agent_id or "").strip()
     explicit_src = str(ep_rec.get("source_case_id") or "").strip()
@@ -468,6 +530,16 @@ def _resolve_decision_by_ref(ref: str) -> Optional[Dict[str, Any]]:
         if isinstance(d, dict) and d.get("status") == "ACTIVE":
             if str(d.get("target") or "").strip() == clean_ref:
                 return d
+    # Fallback: match quarantined file path portion after '|'
+    lower_ref = clean_ref.lower()
+    file_matches = []
+    for d in decisions:
+        if isinstance(d, dict) and d.get("status") == "ACTIVE" and str(d.get("action_type") or "").upper() == "QUARANTINE_FILE":
+            _, fpath = _parse_quarantine_target(str(d.get("target") or ""))
+            if fpath and fpath.lower() == lower_ref:
+                file_matches.append(d)
+    if len(file_matches) == 1:
+        return file_matches[0]
     return None
 
 
@@ -628,6 +700,74 @@ def _sync_single_case_decisions_locked(case: Dict[str, Any], room_id: str = "") 
             decisions.insert(0, dec)
             _record_control_audit("CONTROL_CREATED", dec, "AI_SOAR", dec["reason"], target_case_ids=[case_id], now_ts=ts)
             created_or_matched.append(dec)
+
+    # 3. Đồng bộ hành động cách ly File (Wazuh AR) theo danh sách quarantined_files
+    q_files = [str(f).strip() for f in ((ep_rec or {}).get("quarantined_files") or []) if str(f or "").strip()]
+    case_alert_paths = {
+        str(a.get("file_path") or "").strip().lower()
+        for a in (case.get("incident_alerts") or [])
+        if isinstance(a, dict) and a.get("file_path")
+    }
+    if case_agent and case_agent.lower() not in ("000", "unknown", "none") and q_files:
+        for q_path in q_files:
+            q_tgt = f"{case_agent}|{q_path}"
+            ckey = _make_control_key("QUARANTINE_FILE", q_tgt)
+            existing_q = next(
+                (
+                    d for d in decisions
+                    if isinstance(d, dict)
+                    and d.get("status") == "ACTIVE"
+                    and (d.get("control_key") or _make_control_key(d.get("action_type", ""), d.get("target", ""))) == ckey
+                ),
+                None,
+            )
+            inferred_q_src = _infer_source_case_for_quarantined_file_locked(case_agent, q_path, ep_rec or {})
+            is_q_owner = (inferred_q_src == case_id) or (not inferred_q_src and q_path.lower() in case_alert_paths)
+            if existing_q:
+                if is_q_owner and not existing_q.get("source_case_id"):
+                    existing_q["source_case_id"] = case_id
+                    existing_q["case_id"] = case_id
+                    existing_q["is_orphan"] = False
+                if attached_room and not existing_q.get("room_id"):
+                    existing_q["room_id"] = attached_room
+                _refresh_decision_control_cases_locked(existing_q, extra_case_ids=[case_id])
+                created_or_matched.append(existing_q)
+            elif is_q_owner:
+                dec_id = _next_sequence_id("DEC", decisions)
+                basename = _format_quarantine_basename(q_path)
+                c_ts = float((ep_rec or {}).get("updated_at_ts") or case.get("last_alert_ts") or ts)
+                dec = {
+                    "id": dec_id,
+                    "control_key": ckey,
+                    "room_id": attached_room,
+                    "case_id": case_id,
+                    "source_case_id": case_id,
+                    "control_cases": [case_id],
+                    "is_orphan": False,
+                    "action_type": "QUARANTINE_FILE",
+                    "target": q_tgt,
+                    "title": f"Cách ly file {basename} trên Agent {case_agent}",
+                    "reason": (ep_rec or {}).get("reason") or f"Wazuh AR cách ly file cho {case_id}",
+                    "source": "AI_SOAR",
+                    "status": "ACTIVE",
+                    "reversible": True,
+                    "ttl_seconds": 0,
+                    "expires_at_ts": None,
+                    "expires_at": None,
+                    "pending_revert_proposal": None,
+                    "drift_status": "SYNCED",
+                    "execution_result": f"Đang cách ly tệp {q_path} trên Agent {case_agent}",
+                    "revert_result": "",
+                    "revert_reason": "",
+                    "created_at": (ep_rec or {}).get("updated_at") or case.get("updated_at") or time_str,
+                    "created_at_ts": c_ts,
+                    "reverted_at": "",
+                    "reverted_at_ts": None,
+                }
+                _refresh_decision_control_cases_locked(dec)
+                decisions.insert(0, dec)
+                _record_control_audit("CONTROL_CREATED", dec, "AI_SOAR", dec["reason"], target_case_ids=[case_id], now_ts=ts)
+                created_or_matched.append(dec)
 
     return created_or_matched
 
@@ -845,6 +985,94 @@ def reconcile_active_controls_locked(now_ts: Optional[float] = None) -> List[Dic
             drift_msg = f"Đồng bộ sai lệch trạng thái thực tế: Agent {clean_aid} không còn trong endpoint_containment"
             d["status"] = "REVERTED"
             d["drift_status"] = "DRIFT_UNISOLATED"
+            d["reverted_by"] = "drift-reconciliation"
+            d["revert_reason"] = drift_msg
+            d["revert_result"] = drift_msg
+            d["reverted_at"] = time_str
+            d["reverted_at_ts"] = ts
+            d["pending_revert_proposal"] = None
+            _record_control_audit("DRIFT_RECONCILED", d, "drift-reconciliation", drift_msg, now_ts=ts)
+
+    # 3b. Đối chiếu Wazuh quarantined_files -> QUARANTINE_FILE (cách ly & khôi phục file)
+    seen_q_keys: Set[str] = set()
+    if isinstance(ep_containment, dict):
+        for aid, ep_rec in list(ep_containment.items()):
+            clean_aid = str(aid or "").strip()
+            if not clean_aid or clean_aid == "000" or not isinstance(ep_rec, dict):
+                continue
+            for raw_fpath in (ep_rec.get("quarantined_files") or []):
+                fpath = str(raw_fpath or "").strip()
+                if not fpath:
+                    continue
+                q_tgt = f"{clean_aid}|{fpath}"
+                ckey = _make_control_key("QUARANTINE_FILE", q_tgt)
+                seen_q_keys.add(ckey)
+                inferred_src = _infer_source_case_for_quarantined_file_locked(clean_aid, fpath, ep_rec)
+                active_q = next(
+                    (d for d in decisions if isinstance(d, dict) and d.get("status") == "ACTIVE" and d.get("control_key") == ckey),
+                    None,
+                )
+                if active_q:
+                    if inferred_src and not active_q.get("source_case_id") and active_q.get("source") != "COMMANDER":
+                        active_q["source_case_id"] = inferred_src
+                        active_q["case_id"] = inferred_src
+                        active_q["is_orphan"] = False
+                        active_q["drift_status"] = "SYNCED"
+                    active_q["execution_result"] = f"Đang cách ly tệp {fpath} trên Agent {clean_aid}"
+                    _refresh_decision_control_cases_locked(active_q, extra_case_ids=ep_rec.get("case_ids") or [])
+                else:
+                    rec_ts = float(ep_rec.get("updated_at_ts") or ts)
+                    is_orphan = not bool(inferred_src)
+                    basename = _format_quarantine_basename(fpath)
+                    new_dec = {
+                        "id": _next_sequence_id("DEC", decisions),
+                        "control_key": ckey,
+                        "room_id": "",
+                        "case_id": inferred_src,
+                        "source_case_id": inferred_src,
+                        "control_cases": [inferred_src] if inferred_src else [],
+                        "is_orphan": is_orphan,
+                        "action_type": "QUARANTINE_FILE",
+                        "target": q_tgt,
+                        "title": f"Cách ly file {basename} trên Agent {clean_aid}",
+                        "reason": ep_rec.get("reason") or f"Đồng bộ file đang bị cách ly trên Agent {clean_aid}",
+                        "source": "RECONCILER" if is_orphan else "AI_SOAR",
+                        "status": "ACTIVE",
+                        "reversible": True,
+                        "ttl_seconds": 0,
+                        "expires_at_ts": None,
+                        "expires_at": None,
+                        "pending_revert_proposal": None,
+                        "drift_status": "ORPHAN_RECONCILED" if is_orphan else "RECONCILED_FROM_ENDPOINT",
+                        "execution_result": f"Đang cách ly tệp {fpath} trên Agent {clean_aid}",
+                        "revert_result": "",
+                        "revert_reason": "",
+                        "created_at": ep_rec.get("updated_at") or format_vn_time(rec_ts),
+                        "created_at_ts": rec_ts,
+                        "reverted_at": "",
+                        "reverted_at_ts": None,
+                    }
+                    _refresh_decision_control_cases_locked(new_dec, extra_case_ids=ep_rec.get("case_ids") or [])
+                    new_dec["room_id"] = _infer_room_for_decision_locked(new_dec)
+                    decisions.insert(0, new_dec)
+                    audit_note = (
+                        f"Phát hiện Orphan File Quarantine {fpath} trên Agent {clean_aid}"
+                        if is_orphan
+                        else f"Đồng bộ Active Control {ckey} từ {inferred_src}"
+                    )
+                    _record_control_audit("CONTROL_RECONCILED", new_dec, "reconciler", audit_note, now_ts=ts)
+
+    for d in decisions:
+        if (
+            isinstance(d, dict)
+            and d.get("status") == "ACTIVE"
+            and d.get("action_type") == "QUARANTINE_FILE"
+            and d.get("control_key") not in seen_q_keys
+        ):
+            aid, fpath = _parse_quarantine_target(str(d.get("target") or ""))
+            drift_msg = f"Đồng bộ sai lệch thực tế: Tệp '{fpath}' trên Agent {aid} không còn trong quarantined_files"
+            d["status"] = "REVERTED"
+            d["drift_status"] = "DRIFT_FILE_RESTORED"
             d["reverted_by"] = "drift-reconciliation"
             d["revert_reason"] = drift_msg
             d["revert_result"] = drift_msg
@@ -1082,6 +1310,11 @@ def _get_decisions_for_room_locked(
             if act in ("ISOLATE_ENDPOINT", "RELEASE_ENDPOINT") and tgt in room_agents:
                 result.append(d)
                 continue
+            if act == "QUARANTINE_FILE":
+                q_aid, _ = _parse_quarantine_target(tgt)
+                if q_aid and q_aid in room_agents:
+                    result.append(d)
+                    continue
             if act == "BLOCK_IP" and tgt in room_ips:
                 result.append(d)
                 continue
@@ -1190,7 +1423,12 @@ def compute_room_board_metrics(
         str(d.get("target")) for d in open_decisions
         if d.get("action_type") == "ISOLATE_ENDPOINT" and d.get("target")
     )
-    contained_targets_count = len(contained_ips) + len(contained_agents)
+    contained_files = {
+        _make_control_key("QUARANTINE_FILE", str(d.get("target")))
+        for d in open_decisions
+        if d.get("action_type") == "QUARANTINE_FILE" and d.get("target")
+    }
+    contained_targets_count = len(contained_ips) + len(contained_agents) + len(contained_files)
 
     mitre_set: Set[str] = set()
     for c in room_cases:
@@ -1527,19 +1765,19 @@ ROOM_ACTION_TOOLS_SCHEMA = [
             "name": "tool_room_execute_decision",
             "description": (
                 "Thuc thi mot hanh dong tac chien trong Contingency Room va ghi nhan thanh Decision co nut Dao nguoc "
-                "(BLOCK_IP tren pfSense, ISOLATE_ENDPOINT / RELEASE_ENDPOINT tren Wazuh AR, FLAG_ASSET, hoac CLOSE_CASE)."
+                "(BLOCK_IP tren pfSense, ISOLATE_ENDPOINT / RELEASE_ENDPOINT / QUARANTINE_FILE tren Wazuh AR, FLAG_ASSET, hoac CLOSE_CASE)."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action_type": {
                         "type": "string",
-                        "enum": ["BLOCK_IP", "ISOLATE_ENDPOINT", "RELEASE_ENDPOINT", "FLAG_ASSET", "CLOSE_CASE"],
+                        "enum": ["BLOCK_IP", "ISOLATE_ENDPOINT", "RELEASE_ENDPOINT", "QUARANTINE_FILE", "FLAG_ASSET", "CLOSE_CASE"],
                         "description": "Loai quyet dinh tac chien",
                     },
                     "target": {
                         "type": "string",
-                        "description": "Muc tieu (IP nhu 192.168.63.x, Agent ID nhu 002, ASSET-xxxx, hoac CASE-xxxx)",
+                        "description": "Muc tieu (IP nhu 192.168.63.x, Agent ID nhu 002, 'agent_id|file_path' cho QUARANTINE_FILE, ASSET-xxxx, hoac CASE-xxxx)",
                     },
                     "reason": {"type": "string", "description": "Ly do thuc thi quyet dinh"},
                     "case_id": {"type": "string", "description": "Ma Case lien quan (neu co, vi du CASE-0001)"},
@@ -1554,8 +1792,8 @@ ROOM_ACTION_TOOLS_SCHEMA = [
             "name": "tool_room_revert_decision",
             "description": (
                 "Tao DE XUAT dao nguoc (Revert Proposal) cho mot quyet dinh/Active Control dang ACTIVE "
-                "(ho tro DEC-xxxx, control_key nhu ENDPOINT_ISOLATION:002, hoac IP/agent_id). "
-                "De an toan SOC, AI CHI duoc tao de xuat cho con nguoi xac nhan trong tab Decisions, KHONG tu y mo khoa."
+                "(ho tro DEC-xxxx, control_key nhu ENDPOINT_ISOLATION:002 hoac FILE_QUARANTINE:002:/path, hay IP/agent_id/file_path). "
+                "De an toan SOC, AI CHI duoc tao de xuat cho con nguoi xac nhan trong tab Decisions (vd: mo co lap hoac khoi phuc file), KHONG tu y mo khoa hay tu y khoi phuc file."
             ),
             "parameters": {
                 "type": "object",
@@ -1749,8 +1987,8 @@ def _build_room_llm_messages(
         "1. Tra loi truc tiep bang TIENG VIET, chinh xac, ngan gon, dua HOAN TOAN vao du lieu that ben duoi hoac ket qua goi tool (TUYET DOI KHONG bia IP, hash, log hay ket qua VirusTotal).\n"
         "2. Co quyen goi cac tool dieu tra (tool_check_ip_reputation, tool_check_ip_context, tool_check_file_hash, tool_query_misp_ioc, tool_lookup_mitre_attack, tool_decode_base64) khi can kiem tra them IOC.\n"
         "3. Khi kiem tra trang thai co lap Endpoint hoac chan IP, LUON doi chieu ca 'DECISIONS & ACTIVE CONTROLS TRONG ROOM' lan 'GLOBAL ACTIVE CONTROLS TOAN HE THONG' de xac dinh chinh xac: DEC-xxxx nao dang giu lenh, control_key, source_case_id (Case khoi phat) hay is_orphan=true (Nguon khong xac dinh), va danh sach control_cases bi anh huong.\n"
-        "4. Khi SOC Commander yeu cau thuc thi hanh dong ung pho (chan IP, co lap endpoint, gan co compromised asset, dong case) hoac keo them Case -> goi tool_room_execute_decision / tool_room_attach_case.\n"
-        "5. QUY TAC AN TOAN DAO NGUOC (HUMAN CONFIRMATION GATE): Khi duoc yeu cau go co lap/go chan/dao nguoc Decision -> CHI goi tool_room_revert_decision de tao DE XUAT dao nguoc (pending_revert_proposal). TUYET DOI KHONG bo qua xac nhan con nguoi; hay bao ro ma DEC-xxxx, danh sach control_cases bi anh huong va nhac Commander bam Xac nhan trong tab Decisions.\n\n"
+        "4. Khi SOC Commander yeu cau thuc thi hanh dong ung pho (chan IP, co lap endpoint, cach ly file, gan co compromised asset, dong case) hoac keo them Case -> goi tool_room_execute_decision / tool_room_attach_case.\n"
+        "5. QUY TAC AN TOAN DAO NGUOC (HUMAN CONFIRMATION GATE): Khi duoc yeu cau go co lap/go chan/khoi phuc file/dao nguoc Decision -> CHI goi tool_room_revert_decision de tao DE XUAT dao nguoc (pending_revert_proposal). TUYET DOI KHONG bo qua xac nhan con nguoi; hay bao ro ma DEC-xxxx, danh sach control_cases bi anh huong va nhac Commander bam Xac nhan trong tab Decisions.\n\n"
         f"THONG TIN BOARD ROOM HIEN TAI:\n{json.dumps(board_brief, ensure_ascii=False)}\n\n"
         f"CASES TRONG ROOM:\n{json.dumps(in_room_cases_detail, ensure_ascii=False)}\n\n"
         f"CASES DANG MO KHAC CHUA VAO ROOM:\n{json.dumps(other_open_cases, ensure_ascii=False)}\n\n"
@@ -1833,7 +2071,8 @@ def _execute_room_ai_tool(room_id: str, fn_name: str, fn_args: Dict[str, Any], f
     if fn_name == "tool_wazuh_endpoint_response":
         raw_act = str(fn_args.get("action", "keep_isolated")).strip().lower()
         aid = str(fn_args.get("agent_id", "")).strip()
-        rsn = fn_args.get("reason") or "AI SOC Advisor điều chỉnh cô lập Endpoint"
+        fpath = str(fn_args.get("file_path", "")).strip()
+        rsn = fn_args.get("reason") or "AI SOC Advisor điều chỉnh phản ứng Endpoint"
         if raw_act == "release_isolation":
             active_iso = _resolve_decision_by_ref(_make_control_key("ISOLATE_ENDPOINT", aid))
             if active_iso and active_iso.get("status") == "ACTIVE" and active_iso.get("action_type") == "ISOLATE_ENDPOINT":
@@ -1844,6 +2083,27 @@ def _execute_room_ai_tool(room_id: str, fn_name: str, fn_args: Dict[str, Any], f
                     room_id=room_id,
                 )
                 return msg
+        if raw_act == "restore_file":
+            ref = _make_control_key("QUARANTINE_FILE", f"{aid}|{fpath}") if (aid and fpath) else (fpath or aid)
+            active_q = _resolve_decision_by_ref(ref)
+            if active_q and active_q.get("status") == "ACTIVE" and active_q.get("action_type") == "QUARANTINE_FILE":
+                _ok, _res, msg = propose_revert_decision(
+                    active_q["id"],
+                    reason=rsn,
+                    proposed_by="AI_SOAR",
+                    room_id=room_id,
+                )
+                return msg
+            return f"Không tìm thấy Active Control QUARANTINE_FILE đang hoạt động cho '{fpath or aid}' để đề xuất khôi phục."
+        if raw_act == "quarantine_file":
+            _ok, _res, msg = create_and_execute_decision(room_id, {
+                "action_type": "QUARANTINE_FILE",
+                "target": f"{aid}|{fpath}" if (aid and fpath) else aid,
+                "reason": rsn,
+                "case_id": focus_case_id,
+                "source": "AI_SOAR",
+            })
+            return msg
         mapped_act = "RELEASE_ENDPOINT" if raw_act == "release_isolation" else "ISOLATE_ENDPOINT"
         _ok, _res, msg = create_and_execute_decision(room_id, {
             "action_type": mapped_act,
@@ -2082,6 +2342,24 @@ def _execute_decision_side_effect(
             return False, res, ""
         return True, res, f"Mở cô lập mạng Endpoint Agent {clean_target}"
 
+    if action_type == "QUARANTINE_FILE":
+        from tools.wazuh_tools import tool_wazuh_endpoint_response
+
+        aid, fpath = _parse_quarantine_target(clean_target)
+        if not aid or not fpath:
+            return False, "Định dạng mục tiêu không hợp lệ. Dùng: <agent_id>|<file_path> (ví dụ: 003|C:\\Users\\victim2\\Downloads\\mal.exe).", ""
+        res = str(tool_wazuh_endpoint_response(agent_id=aid, action="quarantine_file", file_path=fpath, reason=reason, case_id=case_id))
+        if res.startswith("Từ chối") or res.startswith("Lỗi"):
+            return False, res, ""
+        if case_id:
+            c_obj = get_case_by_id(case_id)
+            if c_obj:
+                act_str = f"Wazuh AR: Cách ly file {fpath} (Agent {aid})"
+                if act_str not in c_obj.setdefault("actions_taken", []):
+                    c_obj["actions_taken"].append(act_str)
+        basename = _format_quarantine_basename(fpath)
+        return True, res, f"Cách ly file {basename} trên Agent {aid}"
+
     if action_type == "FLAG_ASSET":
         if not room:
             return False, "FLAG_ASSET yêu cầu gắn với một Room cụ thể.", ""
@@ -2152,6 +2430,33 @@ def _revert_decision_side_effect(
                 case_id=case_id,
             )
         )
+        return True, res
+
+    if action_type == "QUARANTINE_FILE":
+        from tools.wazuh_tools import tool_wazuh_endpoint_response
+
+        aid, fpath = _parse_quarantine_target(target)
+        if not aid or not fpath:
+            return False, f"Mục tiêu QUARANTINE_FILE không hợp lệ: '{target}'."
+        res = str(
+            tool_wazuh_endpoint_response(
+                agent_id=aid,
+                action="restore_file",
+                file_path=fpath,
+                reason=reason or f"Khôi phục file do đảo ngược {decision.get('id')}",
+                case_id=case_id,
+            )
+        )
+        if res.startswith("Từ chối") or res.startswith("Lỗi"):
+            return False, res
+        related_cids = set(str(x).strip() for x in ([case_id] + list(decision.get("control_cases") or [])) if str(x).strip())
+        for cid in related_cids:
+            c_obj = get_case_by_id(cid)
+            if c_obj:
+                actions = c_obj.setdefault("actions_taken", [])
+                rev_note = f"Reverted Quarantine File {fpath} (Agent {aid})"
+                if rev_note not in actions:
+                    actions.append(rev_note)
         return True, res
 
     if action_type == "FLAG_ASSET":

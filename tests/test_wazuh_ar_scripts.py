@@ -28,10 +28,92 @@ def _run_ar_script(script_name: str, payload: dict, env_overrides: dict) -> subp
 
 class TestWazuhActiveResponseScripts(unittest.TestCase):
     def test_scripts_exist_and_are_executable(self):
-        for name in ("quarantine-file", "kill-process", "isolate-endpoint", "unisolate-endpoint"):
+        for name in ("quarantine-file", "restore-file", "kill-process", "isolate-endpoint", "unisolate-endpoint"):
             path = os.path.join(AR_BIN_DIR, name)
             self.assertTrue(os.path.isfile(path), f"Missing AR script: {path}")
             self.assertTrue(os.access(path, os.X_OK), f"AR script not executable: {path}")
+
+    def test_restore_file_restores_quarantined_file_mode_and_refuses_unsafe_targets(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ar_log = os.path.join(tmpdir, "active-responses.log")
+            q_dir = os.path.join(tmpdir, "quarantine")
+            target = os.path.join(tmpdir, "false_positive_tool.sh")
+            payload_bytes = b"#!/bin/sh\necho harmless-admin-tool\n"
+            with open(target, "wb") as fh:
+                fh.write(payload_bytes)
+            os.chmod(target, 0o640)
+
+            env = {"WAZUH_AR_LOG": ar_log, "WAZUH_QUARANTINE_DIR": q_dir}
+            res_q = _run_ar_script(
+                "quarantine-file",
+                {"version": 1, "command": "add", "parameters": {"extra_args": ["quarantine", target]}},
+                env,
+            )
+            self.assertEqual(res_q.returncode, 0, res_q.stderr)
+            self.assertFalse(os.path.exists(target))
+
+            res_r = _run_ar_script(
+                "restore-file",
+                {"version": 1, "command": "add", "parameters": {"extra_args": ["restore", target]}},
+                env,
+            )
+            self.assertEqual(res_r.returncode, 0, res_r.stderr)
+            self.assertTrue(os.path.isfile(target))
+            with open(target, "rb") as fh:
+                self.assertEqual(fh.read(), payload_bytes)
+            self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o640)
+            self.assertEqual(os.listdir(q_dir), [])
+
+            # Re-quarantine then refuse overwrite if destination already recreated
+            res_q2 = _run_ar_script(
+                "quarantine-file",
+                {"version": 1, "command": "add", "parameters": {"extra_args": ["quarantine", target]}},
+                env,
+            )
+            self.assertEqual(res_q2.returncode, 0)
+            with open(target, "wb") as fh:
+                fh.write(b"new-file-at-dest")
+            res_conflict = _run_ar_script(
+                "restore-file",
+                {"version": 1, "command": "add", "parameters": {"extra_args": ["restore", target]}},
+                env,
+            )
+            self.assertEqual(res_conflict.returncode, 0)
+            with open(target, "rb") as fh:
+                self.assertEqual(fh.read(), b"new-file-at-dest")
+
+            # Refuse protected OS path
+            res_prot = _run_ar_script(
+                "restore-file",
+                {"version": 1, "command": "add", "parameters": {"extra_args": ["restore", "/etc/passwd"]}},
+                env,
+            )
+            self.assertEqual(res_prot.returncode, 0)
+
+            with open(ar_log, "r", encoding="utf-8") as fh:
+                log_text = fh.read()
+            self.assertIn("RESTORED", log_text)
+            self.assertIn("WARNING destination already exists", log_text)
+            self.assertIn("REFUSED protected path: /etc/passwd", log_text)
+
+    def test_client_settings_structure_and_sync(self):
+        client_root = os.path.join(PROJECT_ROOT, "client-settings")
+        shared_script = os.path.join(client_root, "test_active_response.py")
+        self.assertTrue(os.path.isfile(shared_script))
+        self.assertTrue(os.path.isfile(os.path.join(client_root, "README.md")))
+
+        lin_dir = os.path.join(client_root, "victim-linux-server")
+        self.assertTrue(os.path.isfile(os.path.join(lin_dir, "ossec.conf")))
+        self.assertTrue(os.path.isfile(os.path.join(lin_dir, "install.sh")))
+        for name in ("quarantine-file", "restore-file", "kill-process", "isolate-endpoint", "unisolate-endpoint"):
+            with open(os.path.join(AR_BIN_DIR, name), "rb") as a, open(os.path.join(lin_dir, "active-response", name), "rb") as b:
+                self.assertEqual(a.read(), b.read(), f"Out-of-sync Linux script in client-settings: {name}")
+
+        win_dir = os.path.join(client_root, "victim-windows-10")
+        self.assertTrue(os.path.isfile(os.path.join(win_dir, "ossec.conf")))
+        self.assertTrue(os.path.isfile(os.path.join(win_dir, "build-and-install.ps1")))
+        for name in ("quarantine-file.cs", "restore-file.cs", "kill-process.cs", "isolate-endpoint.cs", "unisolate-endpoint.cs"):
+            self.assertTrue(os.path.isfile(os.path.join(win_dir, "active-response", name)), f"Missing Windows AR C# source: {name}")
 
     def test_quarantine_file_moves_locks_and_refuses_protected_paths(self):
         with tempfile.TemporaryDirectory() as tmpdir:

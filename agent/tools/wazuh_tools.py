@@ -258,6 +258,10 @@ def execute_phase1_fast_containment(
         "file_quarantined": file_quarantined or existing.get("file_quarantined", False),
         "quarantined_file": quarantined_target or existing.get("quarantined_file"),
         "quarantined_files": q_files,
+        "quarantined_file_cases": {
+            **dict(existing.get("quarantined_file_cases") or {}),
+            **({quarantined_target: case_id} if quarantined_target and case_id else {}),
+        },
         "killed_process": killed_target or existing.get("killed_process"),
         "killed_processes": killed_procs,
         "reason": reason,
@@ -296,7 +300,8 @@ WAZUH_ENDPOINT_SCHEMA = {
     "description": (
         "Thuc thi phan ung tren may tram qua Wazuh Active Response API (:55000) sau khi dieu tra: "
         "dung 'release_isolation' de mo co lap mang nhung VAN GIU cach ly file neu ma doc chua thuc thi/khong lay lan; "
-        "dung 'keep_isolated' de giu nguyen co lap mang neu ma doc da thuc thi va co nguy co lay lan."
+        "dung 'keep_isolated' de giu nguyen co lap mang neu ma doc da thuc thi va co nguy co lay lan; "
+        "dung 'quarantine_file' de cach ly file chi dinh; dung 'restore_file' de khoi phuc file da cach ly."
     ),
     "parameters": {
         "type": "object",
@@ -304,11 +309,11 @@ WAZUH_ENDPOINT_SCHEMA = {
             "agent_id": {"type": "string", "description": "ID cua Wazuh Agent bi anh huong (vi du: 002, 003)"},
             "action": {
                 "type": "string",
-                "enum": ["release_isolation", "keep_isolated", "fast_contain"],
-                "description": "Hanh dong phan ung 2 pha tai may tram",
+                "enum": ["release_isolation", "keep_isolated", "fast_contain", "quarantine_file", "restore_file"],
+                "description": "Hanh dong phan ung tai may tram",
             },
-            "file_path": {"type": "string", "description": "Duong dan file doc hai dang bi cach ly"},
-            "reason": {"type": "string", "description": "Ly do quyet dinh giu hay mo co lap"},
+            "file_path": {"type": "string", "description": "Duong dan file doc hai can cach ly hoac khoi phuc"},
+            "reason": {"type": "string", "description": "Ly do quyet dinh thuc thi"},
         },
         "required": ["agent_id", "action", "reason"],
     },
@@ -328,6 +333,8 @@ def tool_wazuh_endpoint_response(
     - release_isolation: Mở cô lập mạng máy trạm nhưng vẫn giữ nguyên cách ly tệp độc hại.
     - keep_isolated: Giữ nguyên khóa cô lập mạng và cách ly tệp độc hại.
     - fast_contain: Kích hoạt phản ứng nhanh Giai đoạn 1 nếu chưa chạy trước đó.
+    - quarantine_file: Cách ly một tệp cụ thể trên endpoint qua !quarantine-file.
+    - restore_file: Khôi phục một tệp đã cách ly về vị trí gốc qua !restore-file.
     """
     is_valid, clean_agent_or_err = validate_target_agent(agent_id)
     if not is_valid:
@@ -341,17 +348,20 @@ def tool_wazuh_endpoint_response(
     record = containment_map.get(clean_agent, {
         "agent_id": clean_agent,
         "quarantined_files": [],
+        "quarantined_file_cases": {},
         "killed_processes": [],
         "file_quarantined": False,
     })
 
-    target_file = file_path or record.get("quarantined_file") or ""
-    if target_file:
+    target_file = (file_path or record.get("quarantined_file") or "").strip()
+    if act != "restore_file" and target_file:
         path_ok, path_res = validate_quarantine_path(target_file)
-        if path_ok and target_file not in record.get("quarantined_files", []):
+        if path_ok and path_res not in record.get("quarantined_files", []):
             record.setdefault("quarantined_files", []).append(path_res)
             record["quarantined_file"] = path_res
             record["file_quarantined"] = True
+        if path_ok and case_id:
+            record.setdefault("quarantined_file_cases", {})[path_res] = case_id
 
     if act == "fast_contain":
         res = execute_phase1_fast_containment(
@@ -361,6 +371,77 @@ def tool_wazuh_endpoint_response(
             case_id=case_id,
         )
         return f"[Wazuh AR] Đã kích hoạt Fast Containment Giai đoạn 1 cho Agent {clean_agent}: {res}"
+
+    if act == "quarantine_file":
+        if not (file_path or "").strip():
+            return "Từ chối Wazuh AR: Thiếu đường dẫn file cần cách ly."
+        path_ok, path_res = validate_quarantine_path(file_path)
+        if not path_ok:
+            log_event("WARNING", path_res)
+            return path_res
+        ok_q, msg_q = dispatch_wazuh_ar(clean_agent, "!quarantine-file", ["quarantine", path_res])
+        if not ok_q:
+            return f"Lỗi Wazuh AR cách ly file: {msg_q}"
+        q_files = list(record.get("quarantined_files") or [])
+        if not any(x.lower() == path_res.lower() for x in q_files):
+            q_files.append(path_res)
+        record["quarantined_files"] = q_files
+        record["quarantined_file"] = path_res
+        record["file_quarantined"] = True
+        if case_id:
+            record.setdefault("quarantined_file_cases", {})[path_res] = case_id
+        if not record.get("isolation_status") or str(record.get("isolation_status")).upper().startswith("RESTORED"):
+            record["isolation_status"] = "UNISOLATED (FILE QUARANTINED)"
+        record["reason"] = reason
+        record["updated_at"] = now_str
+        record["updated_at_ts"] = now_ts
+        _merge_containment_case_metadata(record, case_id, record, replace_source_if_provided=False)
+        containment_map[clean_agent] = record
+        _upsert_endpoint_action_badge(
+            clean_agent,
+            f"Agent {clean_agent}: Đã cách ly file ({path_res})",
+        )
+        save_persistent_state()
+        log_event("ACTION", f"🔒 [QUARANTINE FILE] Agent {clean_agent}: Đã cách ly file '{path_res}'. Lý do: {reason}")
+        return f"[Wazuh AR] {msg_q}. Đã cách ly tệp '{path_res}' trên Agent {clean_agent}."
+
+    if act == "restore_file":
+        if not target_file:
+            return "Từ chối Wazuh AR: Thiếu đường dẫn file cần khôi phục."
+        path_ok, path_res = validate_quarantine_path(target_file)
+        if not path_ok:
+            log_event("WARNING", path_res)
+            return path_res
+        ok_r, msg_r = dispatch_wazuh_ar(clean_agent, "!restore-file", ["restore", path_res])
+        if not ok_r:
+            return f"Lỗi Wazuh AR khôi phục file: {msg_r}"
+        q_files = [
+            x for x in (record.get("quarantined_files") or [])
+            if str(x).strip().lower() != path_res.lower()
+        ]
+        record["quarantined_files"] = q_files
+        record["file_quarantined"] = bool(q_files)
+        record["quarantined_file"] = q_files[-1] if q_files else None
+        q_cases = dict(record.get("quarantined_file_cases") or {})
+        for k in list(q_cases.keys()):
+            if str(k).strip().lower() == path_res.lower():
+                q_cases.pop(k, None)
+        record["quarantined_file_cases"] = q_cases
+        if not q_files and str(record.get("isolation_status") or "").upper() == "UNISOLATED (FILE QUARANTINED)":
+            record["isolation_status"] = "RESTORED / NORMAL"
+        record["reason"] = reason
+        record["updated_at"] = now_str
+        record["updated_at_ts"] = now_ts
+        containment_map[clean_agent] = record
+        _upsert_endpoint_action_badge(
+            clean_agent,
+            f"Agent {clean_agent}: Đã khôi phục file ({path_res})"
+            if not q_files
+            else f"Agent {clean_agent}: Khôi phục {path_res} (Còn {len(q_files)} file cách ly)",
+        )
+        save_persistent_state()
+        log_event("ACTION", f"♻️ [RESTORE FILE] Agent {clean_agent}: Đã khôi phục tệp '{path_res}'. Lý do: {reason}")
+        return f"[Wazuh AR - Restore] {msg_r}. Đã khôi phục tệp '{path_res}' trên Agent {clean_agent}."
 
     if act == "release_isolation":
         ok_rel, msg_rel = dispatch_wazuh_ar(clean_agent, "!unisolate-endpoint", ["release-network", clean_agent])

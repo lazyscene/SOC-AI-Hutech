@@ -318,13 +318,41 @@ async function askAiInRoom() {
     }
 }
 
+function parseQuarantineTarget(target) {
+    const raw = String(target || '').trim();
+    const sep = raw.indexOf('|');
+    if (sep === -1) return { agentId: '', filePath: raw };
+    return {
+        agentId: raw.slice(0, sep).replace(/^agent:/i, '').trim(),
+        filePath: raw.slice(sep + 1).trim()
+    };
+}
+
 function prefillDecisionTarget() {
     const caseId = document.getElementById('dec-case-id')?.value || '';
     const actionType = document.getElementById('dec-action-type')?.value || 'BLOCK_IP';
     const targetEl = document.getElementById('dec-target');
+    const ttlEl = document.getElementById('dec-ttl-seconds');
     if (!targetEl) return;
 
     const cObj = (cachedCasesData.cases || []).find(c => c.id === caseId);
+    if (actionType === 'QUARANTINE_FILE') {
+        const aid = (cObj && cObj.agent_id && cObj.agent_id !== '000') ? cObj.agent_id : '';
+        const alerts = cObj?.incident_alerts || [];
+        let fpath = cObj?.file_path || '';
+        for (let i = alerts.length - 1; i >= 0; i--) {
+            if (alerts[i]?.file_path) {
+                fpath = alerts[i].file_path;
+                break;
+            }
+        }
+        targetEl.value = aid ? (fpath ? `${aid}|${fpath}` : `${aid}|`) : fpath;
+        if (ttlEl) ttlEl.value = '0';
+        return;
+    }
+    if (ttlEl && (actionType === 'BLOCK_IP' || actionType === 'ISOLATE_ENDPOINT' || actionType === 'RELEASE_ENDPOINT')) {
+        if (ttlEl.value === '0') ttlEl.value = '3600';
+    }
     if (actionType === 'CLOSE_CASE') {
         targetEl.value = caseId || '';
         return;
@@ -397,9 +425,28 @@ function revertDecisionItem(decisionId, prefillReason = '') {
     pendingRevertDecisionId = decisionId;
     document.getElementById('revert-modal-decision-id').value = decisionId;
 
+    const isQuarantineFile = String(dec.action_type || '').toUpperCase() === 'QUARANTINE_FILE';
+    const qParts = isQuarantineFile ? parseQuarantineTarget(dec.target) : null;
+
+    const titleEl = document.getElementById('revert-modal-title');
+    if (titleEl) {
+        titleEl.innerHTML = isQuarantineFile
+            ? `${renderIcon('file-check-2', 'h-4 w-4')}<span>Xác nhận Khôi phục File (Đảo ngược Cách ly)</span>`
+            : `${renderIcon('triangle-alert', 'h-4 w-4')}<span>Xác nhận Đảo ngược Kiểm soát (Human Safety Gate)</span>`;
+    }
+
+    const submitBtn = document.getElementById('btn-confirm-revert-submit');
+    if (submitBtn) {
+        submitBtn.innerHTML = isQuarantineFile
+            ? `${renderIcon('file-check-2', 'h-3.5 w-3.5')}<span>Xác nhận &amp; Khôi phục File</span>`
+            : `${renderIcon('undo-2', 'h-3.5 w-3.5')}<span>Xác nhận &amp; Thực thi Đảo ngược</span>`;
+    }
+
     const metaEl = document.getElementById('revert-modal-header-meta');
     if (metaEl) {
-        metaEl.textContent = `${dec.id} · ${dec.control_key || dec.action_type} · Mục tiêu: ${dec.target}`;
+        metaEl.textContent = isQuarantineFile
+            ? `${dec.id} · ${dec.control_key || dec.action_type} · Agent #${qParts.agentId} · File: ${qParts.filePath}`
+            : `${dec.id} · ${dec.control_key || dec.action_type} · Mục tiêu: ${dec.target}`;
     }
 
     const originEl = document.getElementById('revert-modal-origin');
@@ -414,8 +461,10 @@ function revertDecisionItem(decisionId, prefillReason = '') {
         const details = dec.control_cases_detail || [];
         const rawIds = dec.control_cases || (dec.case_id ? [dec.case_id] : []);
         const count = details.length || rawIds.length;
-        let warnIcon = 'triangle-alert';
-        let warnTitle = 'Kiểm tra tác động trước khi mở khóa / gỡ chặn:';
+        let warnIcon = isQuarantineFile ? 'file-check-2' : 'triangle-alert';
+        let warnTitle = isQuarantineFile
+            ? `Khôi phục tệp '${qParts.filePath}' trên Agent #${qParts.agentId} về vị trí và quyền ban đầu qua Wazuh AR (!restore-file):`
+            : 'Kiểm tra tác động trước khi mở khóa / gỡ chặn:';
         if (count > 1) {
             warnIcon = 'siren';
             warnTitle = `CẢNH BÁO ĐA CASE (${count} CASES): Gỡ bỏ control này sẽ ảnh hưởng đồng thời tới nhiều hồ sơ đang liên kết!`;
@@ -643,7 +692,7 @@ function renderContingencyRoomsFromCache(force = false) {
             { label: 'Open tasks / Actions', icon: 'clipboard-list', value: openTasks, valCls: 'text-foreground', sub: `${board.in_progress_cases_count || 0} cases in progress` },
             { label: 'Open alerts on assets', icon: 'shield-alert', value: openAlerts, valCls: openAlerts > 0 ? 'text-amber-600 dark:text-amber-200' : 'text-foreground', sub: 'Open findings on room case assets' },
             { label: 'Exploited & open', icon: 'flame', value: expOpen, valCls: expOpen > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-foreground', sub: expOpen > 0 ? `${expOpen} TRUE POSITIVE open` : 'No exploited case left open' },
-            { label: 'Active Containment', icon: 'ban', value: containedCnt, valCls: containedCnt > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground', sub: 'Blocked IPs & Isolated hosts' },
+            { label: 'Active Containment', icon: 'ban', value: containedCnt, valCls: containedCnt > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground', sub: 'Blocked IPs, Isolated hosts & Quarantined files' },
             { label: 'MITRE Techniques', icon: 'crosshair', value: mitreCnt, valCls: mitreCnt > 0 ? 'text-purple-600 dark:text-purple-300' : 'text-foreground', sub: (board.mitre_techniques && board.mitre_techniques.length > 0) ? board.mitre_techniques.slice(0, 3).join(', ') : 'No techniques mapped' },
         ];
 
@@ -878,7 +927,14 @@ function renderContingencyRoomsFromCache(force = false) {
                        </div>`
                     : '';
 
+                const isQuarantineFile = String(d.action_type || '').toUpperCase() === 'QUARANTINE_FILE';
+                const qParts = isQuarantineFile ? parseQuarantineTarget(d.target) : null;
+                const actionTypeBadge = isQuarantineFile
+                    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/30">${renderIcon(isReverted ? 'file-check-2' : 'file-lock-2', 'w-3 h-3')}<span>${isReverted ? 'FILE RESTORED' : 'FILE QUARANTINE'}</span></span>`
+                    : '';
+
                 const prop = (!isReverted && d.pending_revert_proposal) ? d.pending_revert_proposal : null;
+                const approveBtnLabel = isQuarantineFile ? 'Xác nhận Khôi phục' : 'Xác nhận Đảo ngược';
                 const proposalBannerHtml = prop
                     ? `<div class="mt-1.5 p-2 rounded-lg border border-amber-500/50 bg-amber-500/10 space-y-1.5">
                         <div class="flex flex-wrap justify-between items-center gap-1 text-[11px]">
@@ -886,15 +942,21 @@ function renderContingencyRoomsFromCache(force = false) {
                         </div>
                         <div class="text-[11px] text-foreground/90">${escapeHtml(prop.reason || '')}</div>
                         <div class="flex flex-wrap gap-1.5 pt-1">
-                            <button type="button" onclick="revertDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold transition">${renderIcon('check', 'w-3 h-3')}<span>Xác nhận Đảo ngược</span></button>
+                            <button type="button" onclick="revertDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold transition">${renderIcon('check', 'w-3 h-3')}<span>${approveBtnLabel}</span></button>
                             <button type="button" onclick="rejectRevertProposal('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2 py-1 rounded bg-card hover:bg-muted text-foreground border border-border text-[10px] font-medium transition">${renderIcon('x', 'w-3 h-3')}<span>Từ chối đề xuất</span></button>
                         </div>
                        </div>`
                     : '';
 
+                const activeRevertLabel = isQuarantineFile ? 'Khôi phục file' : 'Đảo ngược';
+                const reapplyLabel = isQuarantineFile ? 'Cách ly lại' : 'Thực thi lại';
                 const actionBtn = isReverted
-                    ? `<button onclick="reapplyDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-700 dark:text-cyan-200 border border-cyan-500/30 text-[11px] font-semibold">${renderIcon('rotate-ccw', 'w-3 h-3')}<span>Thực thi lại</span></button>`
-                    : `<button onclick="revertDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 border border-rose-500/40 text-[11px] font-bold">${renderIcon('undo-2', 'w-3 h-3')}<span>Đảo ngược</span></button>`;
+                    ? `<button onclick="reapplyDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-700 dark:text-cyan-200 border border-cyan-500/30 text-[11px] font-semibold">${renderIcon('rotate-ccw', 'w-3 h-3')}<span>${reapplyLabel}</span></button>`
+                    : `<button onclick="revertDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 border border-rose-500/40 text-[11px] font-bold">${renderIcon(isQuarantineFile ? 'file-check-2' : 'undo-2', 'w-3 h-3')}<span>${activeRevertLabel}</span></button>`;
+
+                const targetDisplay = isQuarantineFile
+                    ? `Agent #<span class="text-cyan-700 dark:text-cyan-300 font-semibold">${escapeHtml(qParts.agentId)}</span> · File: <span class="text-purple-700 dark:text-purple-300 font-semibold">${escapeHtml(qParts.filePath)}</span>`
+                    : `Mục tiêu: <span class="text-cyan-700 dark:text-cyan-300 font-semibold">${escapeHtml(d.target)}</span>`;
 
                 return `
                     <div id="decision-card-${escapeHtml(d.id)}" class="p-3 ${cardCls} space-y-1.5">
@@ -902,6 +964,7 @@ function renderContingencyRoomsFromCache(force = false) {
                             <div class="flex flex-wrap items-center gap-1.5">
                                 <span class="font-mono font-bold text-amber-700 dark:text-amber-300">${escapeHtml(d.id)}</span>
                                 ${statusBadge}
+                                ${actionTypeBadge}
                                 ${srcBadge}
                                 ${ckeyBadge}
                                 ${orphanBadge}
@@ -911,7 +974,7 @@ function renderContingencyRoomsFromCache(force = false) {
                         </div>
                         <div class="font-semibold ${isReverted ? 'line-through text-muted-foreground' : 'text-foreground'}">${escapeHtml(d.title || d.action_type)}</div>
                         <div class="text-[11px] font-mono text-muted-foreground">
-                            Mục tiêu: <span class="text-cyan-700 dark:text-cyan-300 font-semibold">${escapeHtml(d.target)}</span> | Tạo: ${escapeHtml(d.created_at || '')}
+                            ${targetDisplay} | Tạo: ${escapeHtml(d.created_at || '')}
                             ${isReverted && d.reverted_at ? ` | Đảo ngược lúc: <span class="text-amber-600 dark:text-amber-300">${escapeHtml(d.reverted_at)}</span>` : ''}
                         </div>
                         ${d.source_label ? `<div class="text-[11px] font-mono ${d.is_orphan ? 'text-rose-600 dark:text-rose-300' : 'text-cyan-700 dark:text-cyan-300'}">${escapeHtml(d.source_label)}</div>` : ''}

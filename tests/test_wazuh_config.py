@@ -38,6 +38,12 @@ class TestWazuhHeadlessConfig(unittest.TestCase):
         self.assertEqual(_get_last_tag_text(root, "global", "logall_json"), "yes")
         self.assertEqual(_get_last_tag_text(root, "global", "jsonout_output"), "yes")
         self.assertEqual(_get_last_tag_text(root, "global", "alerts_log"), "yes")
+        commands = {
+            (cmd.findtext("name") or "").strip(): (cmd.findtext("executable") or "").strip()
+            for cmd in root.findall(".//command")
+        }
+        for ar_name in ("quarantine-file", "restore-file", "kill-process", "isolate-endpoint", "unisolate-endpoint"):
+            self.assertEqual(commands.get(ar_name), ar_name, f"Missing AR command in ossec.conf: {ar_name}")
 
     def test_docker_compose_mounts_config_via_wazuh_config_mount_and_persists_queue(self):
         with open(COMPOSE_PATH, "r", encoding="utf-8") as fh:

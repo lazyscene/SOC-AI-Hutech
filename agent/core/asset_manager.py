@@ -213,14 +213,25 @@ def _enrich_asset_record(
 
     active_control = None
     matched_dec = None
+    quarantined_file_controls: List[Dict[str, Any]] = []
     for d in (decisions or []):
         if not isinstance(d, dict) or d.get("status") != "ACTIVE":
             continue
         act = str(d.get("action_type") or "").upper()
         tgt = str(d.get("target") or "").strip()
-        if act == "ISOLATE_ENDPOINT" and agent_id and tgt == agent_id:
+        if act == "QUARANTINE_FILE" and agent_id and "|" in tgt:
+            q_aid, q_path = tgt.split("|", 1)
+            if q_aid.strip() == agent_id:
+                quarantined_file_controls.append({
+                    "decision_id": d.get("id", ""),
+                    "control_key": d.get("control_key", ""),
+                    "file_path": q_path.strip(),
+                    "source_case_id": d.get("source_case_id", "") or d.get("case_id", ""),
+                    "is_orphan": bool(d.get("is_orphan")),
+                    "room_id": d.get("room_id", ""),
+                })
+        if act == "ISOLATE_ENDPOINT" and agent_id and tgt == agent_id and not matched_dec:
             matched_dec = d
-            break
     if not matched_dec:
         for d in (decisions or []):
             if not isinstance(d, dict) or d.get("status") != "ACTIVE":
@@ -230,6 +241,12 @@ def _enrich_asset_record(
             if act == "BLOCK_IP" and tgt and tgt in all_ip_set:
                 matched_dec = d
                 break
+    if not matched_dec and quarantined_file_controls:
+        first_q_id = quarantined_file_controls[0].get("decision_id")
+        matched_dec = next(
+            (d for d in (decisions or []) if isinstance(d, dict) and d.get("id") == first_q_id),
+            None,
+        )
 
     if matched_dec:
         active_control = {
@@ -244,6 +261,7 @@ def _enrich_asset_record(
             "room_id": matched_dec.get("room_id", ""),
         }
 
+    q_files_list = list(ep_rec.get("quarantined_files") or []) if isinstance(ep_rec, dict) else []
     return {
         "id": asset.get("id", ""),
         "name": asset.get("name", ""),
@@ -257,6 +275,8 @@ def _enrich_asset_record(
         "open_case_count": open_case_count,
         "case_ids": case_ids,
         "containment_status": containment_status,
+        "quarantined_files": q_files_list,
+        "quarantined_file_controls": quarantined_file_controls,
         "active_control": active_control,
     }
 

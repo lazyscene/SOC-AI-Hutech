@@ -528,13 +528,14 @@
                                                 <option value="BLOCK_IP">Chặn IP (pfSense)</option>
                                                 <option value="ISOLATE_ENDPOINT">Cô lập Endpoint (Wazuh)</option>
                                                 <option value="RELEASE_ENDPOINT">Mở cô lập Endpoint</option>
+                                                <option value="QUARANTINE_FILE">Cách ly File (Wazuh AR)</option>
                                                 <option value="FLAG_ASSET">Đánh dấu Compromised</option>
                                                 <option value="CLOSE_CASE">Đóng hồ sơ Case</option>
                                             </select>
                                         </div>
                                         <div class="col-span-12 sm:col-span-5">
-                                            <label class="block text-[10px] text-muted-foreground mb-1">Mục tiêu (IP / Agent / ASSET / CASE) *</label>
-                                            <input id="dec-target" required type="text" placeholder="192.168.63.140 / 002 / ASSET-0003..." class="iris-input w-full px-2 py-1 text-xs font-mono">
+                                            <label class="block text-[10px] text-muted-foreground mb-1">Mục tiêu (IP / Agent / Agent|File / ASSET / CASE) *</label>
+                                            <input id="dec-target" required type="text" placeholder="192.168.63.140 / 002 / 002|/tmp/mal.sh / ASSET-0003..." class="iris-input w-full px-2 py-1 text-xs font-mono">
                                         </div>
                                         <div class="col-span-12 sm:col-span-6">
                                             <input id="dec-reason" type="text" placeholder="Lý do ra quyết định tác chiến..." class="iris-input w-full px-2.5 py-1.5 text-xs">

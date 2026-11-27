@@ -1,0 +1,191 @@
+#!/usr/bin/python3
+"""Wazuh Active Response script to terminate a malicious process safely."""
+
+import json
+import os
+import signal
+import sys
+import time
+from datetime import datetime
+from typing import List, Set
+
+AR_LOG_PATH = os.environ.get("WAZUH_AR_LOG", "/var/ossec/logs/active-responses.log")
+
+PROTECTED_DAEMONS = {
+    "systemd",
+    "init",
+    "sshd",
+    "wazuh-agentd",
+    "wazuh-execd",
+    "wazuh-syscheckd",
+    "wazuh-logcollector",
+    "wazuh-modulesd",
+    "dockerd",
+    "containerd",
+    "containerd-shim",
+    "containerd-shim-runc-v2",
+}
+
+PROTECTED_INTERPRETERS = {
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "python",
+    "python3",
+    "sudo",
+}
+
+
+def log_ar(message: str) -> None:
+    ts = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+    try:
+        os.makedirs(os.path.dirname(AR_LOG_PATH), exist_ok=True)
+        with open(AR_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"{ts} active-response/bin/kill-process: {message}\n")
+    except OSError:
+        pass
+
+
+def read_proc_comm(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def read_proc_ppid(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read()
+        after_comm = raw.rsplit(")", 1)[1].split()
+        return int(after_comm[1])
+    except Exception:
+        return 0
+
+
+def read_proc_arg0_basename(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            raw = fh.read()
+        if not raw:
+            return ""
+        arg0 = raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+        return os.path.basename(arg0.strip())
+    except OSError:
+        return ""
+
+
+def get_ancestor_pids() -> Set[int]:
+    ancestors: Set[int] = set()
+    curr = os.getpid()
+    while curr > 1 and curr not in ancestors:
+        ancestors.add(curr)
+        curr = read_proc_ppid(curr)
+    ancestors.add(1)
+    return ancestors
+
+
+def extract_target(payload: dict) -> str:
+    params = payload.get("parameters") or {}
+    extra_args = params.get("extra_args") or []
+    if len(extra_args) >= 2 and str(extra_args[0]).strip().lower() == "kill":
+        return str(extra_args[1]).strip()
+    if extra_args:
+        return str(extra_args[0]).strip()
+    return ""
+
+
+def terminate_pid(pid: int) -> str:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return "already_exited"
+    except PermissionError as exc:
+        return f"permission_denied:{exc}"
+
+    deadline = time.time() + 0.5
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            return "terminated_sigterm"
+
+    try:
+        os.kill(pid, signal.SIGKILL)
+        return "killed_sigkill"
+    except ProcessLookupError:
+        return "terminated_sigterm"
+    except PermissionError as exc:
+        return f"permission_denied:{exc}"
+
+
+def main() -> int:
+    raw = sys.stdin.readline().strip()
+    if not raw:
+        return 0
+    try:
+        payload = json.loads(raw)
+    except Exception as exc:
+        log_ar(f"ERROR invalid stdin JSON: {exc}")
+        return 0
+
+    command = str(payload.get("command") or "").strip().lower()
+    if command == "delete":
+        log_ar("INFO ignoring delete command")
+        return 0
+
+    target = extract_target(payload)
+    if not target:
+        log_ar("WARNING missing process target in payload")
+        return 0
+
+    ancestors = get_ancestor_pids()
+
+    if target.isdigit():
+        pid = int(target)
+        if pid <= 1 or pid in ancestors:
+            log_ar(f"REFUSED protected/ancestor PID {pid}")
+            return 0
+        comm = read_proc_comm(pid)
+        if not comm:
+            log_ar(f"INFO PID {pid} does not exist")
+            return 0
+        if comm in PROTECTED_DAEMONS:
+            log_ar(f"REFUSED protected daemon PID {pid} ({comm})")
+            return 0
+        outcome = terminate_pid(pid)
+        log_ar(f"TARGET_PID={pid} comm={comm} result={outcome}")
+        return 0
+
+    target_base = os.path.basename(target).strip()
+    if target_base in PROTECTED_DAEMONS or target_base in PROTECTED_INTERPRETERS:
+        log_ar(f"REFUSED protected process name '{target_base}'")
+        return 0
+
+    matched: List[str] = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid <= 1 or pid in ancestors:
+            continue
+        comm = read_proc_comm(pid)
+        arg0 = read_proc_arg0_basename(pid)
+        if comm in PROTECTED_DAEMONS or arg0 in PROTECTED_DAEMONS:
+            continue
+        if target_base in (comm, arg0):
+            outcome = terminate_pid(pid)
+            matched.append(f"{pid}:{outcome}")
+
+    if matched:
+        log_ar(f"TARGET_NAME={target_base} results={','.join(matched)}")
+    else:
+        log_ar(f"INFO no matching processes found for '{target_base}'")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
