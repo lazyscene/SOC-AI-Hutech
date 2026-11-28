@@ -1,12 +1,28 @@
-# Changelog (so với commit `e23cfde`)
+# Changelog (so với commit `b95b460`)
+
+- **Branch:** `scene`
+- **Commit trước:** `b95b460` — `feat(wazuh,web): add Windows AR suite, client-settings, restore-file & Web GUI integration`
+- **Mục tiêu:** Chạy thử lượt Pilot Benchmark (`pilot_v0`, 31 mẫu đại diện từ log thực tế) trên `qwen3.5:4b`, lưu tài liệu kịch bản thu mẫu và cấu hình `.gitignore` loại trừ raw dump `alerts*.json` dung lượng lớn.
+
+---
+
+- **Kết quả Pilot Benchmark (`pilot_v0` — 31 mẫu: 18 FP + 13 TP, Dry-Run `qwen3.5:4b`):**
+  - `benchmark/data/pilot_v0.jsonl`, `benchmark/results/predictions_pilot_v0.jsonl`, `benchmark/results/report_pilot_v0.md`, `benchmark/results/errors_pilot_v0.csv`.
+  - Kết quả chính: **FP Reduction = `61.11%`** (11/18), **Missed True Alerts = `3` (`23.08%`)**, **Latency Mean/P50/P95 = `38.15s / 34.25s / 57.83s`**, **F1 = `66.67%`** (vượt Baseline 1 `59.09%` và Baseline 2 `48.00%`).
+- **Kịch bản thu thập dữ liệu:** `benchmark/scenario/script` (tài liệu kịch bản tạo cảnh báo đa nguồn Kali / Linux / Windows).
+- **`.gitignore`:** Bỏ qua các file raw log dump (`benchmark/data/alerts*.json*`) và cache runtime (`benchmark/data/ti_cache_benchmark.json`).
+
+---
+
+# Changelog các phiên bản trước
+
+## Changelog (so với commit `e23cfde`)
 
 - **Branch:** `scene`
 - **Commit trước:** `e23cfde` — `fix(wazuh): resolve VD disk bloat, harden restart cleanup, and deploy Linux AR scripts`
 - **Mục tiêu:** Mở rộng Wazuh Active Response sang Windows 10 (`victim-windows-10`, Agent `003`), bổ sung `restore-file` cho cả Linux và Windows, tổ chức thư mục `client-settings/` (dùng chung + riêng từng máy chủ) và tích hợp luồng khôi phục file (`QUARANTINE_FILE` ↔ `!restore-file`) đồng bộ với cơ chế Reversible Decisions / Human Safety Gate trên Web GUI.
 
----
-
-## 1. Windows 10 & Linux `restore-file` Active Response
+### 1. Windows 10 & Linux `restore-file` Active Response
 
 - `configs/wazuh/active-response/restore-file` & `configs/wazuh/ossec.conf`:
   - Thêm script `restore-file` cho Linux và khai báo `<command><name>restore-file</name>` trên Wazuh Manager.
@@ -15,19 +31,17 @@
   - `client-settings/victim-linux-server/`: bản đồng bộ 5 script AR Python, `install.sh` và snapshot `ossec.conf`.
   - `client-settings/victim-windows-10/`: 5 mã nguồn C# (`.cs`) biên dịch qua `csc.exe` (`quarantine-file.cs`, `restore-file.cs`, `kill-process.cs`, `isolate-endpoint.cs`, `unisolate-endpoint.cs` — gọi tuyệt đối `C:\Windows\System32\{netsh,icacls}.exe`), `build-and-install.ps1` và snapshot `ossec.conf`.
 
-## 2. Tích hợp Khôi phục File vào Web GUI / Contingency Room (`agent/`)
+### 2. Tích hợp Khôi phục File vào Web GUI / Contingency Room (`agent/`)
 
 - `agent/tools/wazuh_tools.py`: Thêm action `quarantine_file` (`!quarantine-file`) và `restore_file` (`!restore-file`) vào `tool_wazuh_endpoint_response`, cập nhật `quarantined_files` & chuyển `UNISOLATED (FILE QUARANTINED)` → `RESTORED / NORMAL` khi hết file cách ly.
 - `agent/core/contingency_room.py` & `agent/core/asset_manager.py`: Thêm loại Decision `QUARANTINE_FILE` (`FILE_QUARANTINE:<agent_id>:<file_path>`, TTL mặc định `0`), tự động đồng bộ + drift reconciliation (`DRIFT_FILE_RESTORED`), giữ Human Safety Gate (AI chỉ tạo `pending_revert_proposal`, người vận hành xác nhận để thực thi `!restore-file`), hỗ trợ `reapply` (`!quarantine-file`) và gắn chip trên Asset Manager.
 - `agent/web/templates/index.html`, `agent/web/static/js/modules/rooms.js`, `agent/web/static/js/modules/assets.js`: Thêm tùy chọn `QUARANTINE_FILE`, modal xác nhận khôi phục file và các nút `Khôi phục file` / `Cách ly lại`.
 
-## 3. Kiểm thử
+### 3. Kiểm thử
 
 - Cập nhật `tests/test_wazuh_ar_scripts.py`, `tests/test_wazuh_config.py`, `tests/test_fim_and_ti_pipeline.py`: **42/42 unit tests OK**, `node --check` OK, Live E2E FIM + AR trên cả Linux (`002`) và Windows (`003`) đạt 100%.
 
 ---
-
-# Changelog các phiên bản trước
 
 ## Changelog (so với commit `a4a6c39`)
 

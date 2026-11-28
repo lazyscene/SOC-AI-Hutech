@@ -37,6 +37,11 @@ agent/data/ti_cache.json
 agent/data/soc_state.json
 *.cache
 
+# Benchmark raw Wazuh dumps & dynamic TI cache (keep curated *.jsonl datasets & reports)
+benchmark/data/alerts*.json
+benchmark/data/alerts*.json.gz
+benchmark/data/ti_cache_benchmark.json
+
 # ==============================================================================
 # Python Bytecode & Cache
 # ==============================================================================
