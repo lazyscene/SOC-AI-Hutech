@@ -1,4 +1,50 @@
-# Changelog (so với commit `e302f9a`)
+# Changelog (so với commit `82a5ca8`)
+
+- **Branch:** `scene`
+- **Commit trước:** `82a5ca8` — `feat(ui,fim): redesign Alerts & Cases flat IRIS layout, add Alert Detail editing, and fix Linux FIM noise & confirmation bias`
+- **Mục tiêu:** Thiết kế lại hoàn chỉnh không gian tác chiến **Contingency Rooms** (4 tab hợp nhất + Stream 2 cột gắn Live Decisions) và **Alerts Triage Workspace** (bố cục 3 vùng Split-Pane thao tác nhanh + khối `SEEN BEFORE` + phím tắt duyệt `j/k`), đồng thời khắc phục triệt để lỗi mất bôi đen/giật cuộn khi polling, tối ưu hiệu năng render theo tab đang mở + GZip + cache-busting tĩnh, và nâng cấp hệ thống typography sang `IBM Plex Sans` + `IBM Plex Mono`.
+
+---
+
+### 1. Thiết kế lại Contingency Rooms theo kiến trúc Flat War Room & Decision-Centric Stream (`agent/web/`)
+
+- **Phân tầng Directory + Room Workspace 4 tab (`index.html`, `rooms.js`, `store.js`, `shell.js`, `css/`):**
+  - Bổ sung danh sách phòng tác chiến phẳng (`#rooms-list-view`) hỗ trợ lọc `Tất cả / Đang mở / Đã lưu trữ`, tìm kiếm, tạo phòng mới và kho lưu trữ thu gọn.
+  - Tổ chức Workspace phòng tác chiến (`#room-detail-view`) thành 4 tab ngang: **`Board`** (KPI tác chiến + `Scope & Assets Status` + danh sách Case nhanh), **`Stream`** (Chat stream 3 làn `Commander / Qwen AI / System` ghép cột **`Live Decisions`** cập nhật trực tiếp + xem chi tiết inline), **`Decisions`** (Master-Detail 2 cột xem toàn bộ lịch sử phán quyết, đề xuất đảo ngược từ AI, audit trail và khôi phục/áp dụng lại), **`Cases`** (kéo-thả / gắn hoặc gỡ Case khỏi Room).
+  - Thêm modal tạo phòng (`#modal-create-room`), modal đề xuất/tạo Decision (`#modal-create-decision`), modal xác nhận đảo ngược (`#modal-revert-decision`), đổi tên phòng inline và liên kết nhảy thẳng từ Case/Asset (`openRoomForCase`, `openDecisionInRoom`).
+
+### 2. Thiết kế lại trang Alerts theo bố cục 3 vùng Split-Pane & Tăng tốc Triage (`agent/web/templates/index.html`, `agent/web/static/js/modules/alerts.js`, `store.js`, `iris-theme.css`)
+
+- **3 vùng tác chiến liền mạch (`#alerts-split-view`) + chuyển đổi nhanh `Split ↔ Table` (`#btn-alert-mode-split`, `#btn-alert-mode-table`):**
+  - Thanh công cụ trên cùng tích hợp nút **`Filter`** (đóng/mở bộ lọc nâng cao `Triage Status`, `Level`, `Domain`, `Page size`), **`Refresh`**, thanh tìm kiếm toàn màn hình (`/` để focus nhanh, nút `X` xóa lọc) và tự động chọn Alert đầu tiên.
+  - **Cột trái — Alert Queue (`#alerts-queue-list`):** Hàng đợi theo nhóm **`All Open`** | **`Mới`** | **`Điều tra`** | **`TP`** | **`Tất cả`** kèm bộ đếm trực tiếp, viền màu theo Severity, sắp xếp (`EVENT TIME ▼` / `LEVEL ▼` / `EVENT TIME ▲`), phân trang chân cột và phím tắt bàn phím **`j / k / /`**.
+  - **Cột giữa — Detail Workspace:** 5 tab **`Overview`** (hiển thị `General Info`, trình chỉnh sửa **`Alert Note & Tags`** trực tiếp, `Context`, `Relationships`), **`Assets`**, **`IOCs`** (tự trích xuất & khử trùng lặp hash, hỗ trợ **Lọc** và **Copy**), **`Raw Event`** (chuyển `Raw Log` ↔ `JSON Event` xem trực tiếp), và **`Notes & Tags`** tập trung (dùng chung bản nháp chưa lưu).
+  - **Cột phải — Inspector Rail (`TRIAGE / SEEN BEFORE / ACTIVITY`):** Tự động tính toán khối **`SEEN BEFORE`** từ cache để phát hiện các mẫu lặp theo `Source IP`, `File Path`, `Hash`, `Rule ID` across nhiều Cases và bấm vào để lọc ngay hàng đợi.
+
+### 3. Ổn định Polling (Chống mất bôi đen/nhảy cuộn), Cache-Busting, GZip & Active-View Rendering (`agent/main.py`, `agent/web/`)
+
+- **Chống nháy DOM & giữ vị trí cuộn (`utils.js`, `store.js`, `app.js`, `rooms.js`, `dashboard.js`, `cases.js`, `alerts.js`, `assets.js`):**
+  - Thêm `stripVolatileBoardFields(board)` loại bỏ timestamp `board.refreshed_at` sinh mới mỗi request trước khi tính render signature, tránh rebuild War Room mỗi chu kỳ polling.
+  - Thêm `hasActiveTextSelection(containerEl)` tạm hoãn re-render nền (trước khi cập nhật signature) khi người dùng đang bôi đen văn bản để copy, và `preserveScrollTop(el, renderFn)` bảo toàn `scrollTop`/`scrollLeft` độc lập từng panel (`#room-chat-messages`, `#stream-decision-list-scroll`, `#stream-decision-detail-scroll`, `#room-decisions-master-list`, `#room-decision-detail-canvas`, `#stream-box`, `#decision-box`, bảng Cases/Alerts/Assets).
+  - Cô lập chữ ký từng vùng trên Dashboard (`lastDashboardWaveSignature`, `lastDashboardStatsSignature`, `lastDashboardStreamSignature`, `lastDashboardDecisionsSignature`) và khóa `isStateRefreshing` chống chồng polling.
+- **Tối ưu phản hồi, cache trình duyệt & truyền tải (`agent/web/routes.py`, `agent/main.py`, `app.js`, `shell.js`):**
+  - Bổ sung `_render_index_html_with_asset_versions()` tự gắn `?v=<mtime>` vào mọi tài nguyên `/static/*` trong `GET /` kèm `Cache-Control: no-store, no-cache, must-revalidate`; gắn `Cache-Control` cho `/static/*` và `/api/state` cùng `GZipMiddleware(minimum_size=1024)` (giảm payload `/api/state` từ ~874 KB xuống ~145 KB khi gzip).
+  - Cô lập gán cache trước khi render và **chỉ render đúng tab đang mở (`activeView`)** trong `refresh()`, tạm dừng polling khi `document.hidden === true` và làm mới ngay khi quay lại tab (`visibilitychange`), giữ nguyên DOM khi chuyển qua lại các tab chưa thay đổi dữ liệu.
+
+### 4. Typography chuyên biệt SOC (`index.html`, `tailwind-config.js`, `iris-theme.css`)
+
+- Nạp bộ font **`IBM Plex Sans`** (400/500/600/700) và **`IBM Plex Mono`** (400/500/600) hỗ trợ dấu tiếng Việt chuẩn, khai báo vào `tailwind.config.theme.extend.fontFamily` và bật `font-variant-numeric: tabular-nums` cho bảng, số đếm và đồng hồ hệ thống.
+
+### 5. Kiểm thử (`tests/`)
+
+- Bổ sung `test_index_html_injects_static_asset_cache_busters` vào `tests/test_alerts_and_cases_ui_api.py`.
+- Xác minh tổng thể sau chỉnh sửa cuối: **61/61 unit tests OK** (`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`), `node --check` trên toàn bộ JS Web GUI **OK**, kiểm tra đóng mở thẻ `index.html` **OK**, và kiểm thử trực tiếp trên Google Chrome (split/table mode, quick queue tabs, filter, IOCs, typography & 0 lỗi JS).
+
+---
+
+# Changelog các phiên bản trước
+
+## Changelog (so với commit `e302f9a`)
 
 - **Branch:** `scene`
 - **Commit trước:** `e302f9a` — `feat(safety-gate,benchmark): add centralized AI Safety Policy Gate, Web GUI guardrail audit, and action-safety metrics`
@@ -35,8 +81,6 @@
 - Chạy kiểm thử toàn repo: **60/60 unit tests OK** (`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`), `node --check` trên các module JS Web GUI **OK**.
 
 ---
-
-# Changelog các phiên bản trước
 
 ## Changelog (so với commit `078f1df`)
 

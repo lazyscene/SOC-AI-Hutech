@@ -25,10 +25,9 @@ function openCaseDetail(caseId, initialTab = 'summary') {
 function closeCaseDetail() {
     selectedCaseId = '';
     lastCaseDetailRenderSignature = '';
-    lastCasesRenderSignature = '';
     const topTitle = document.getElementById('topbar-view-title');
     if (topTitle && activeView === 'cases') topTitle.textContent = VIEW_META.cases.title;
-    renderCasesFromCache(true);
+    renderCasesFromCache(false);
 }
 
 function setCaseDetailTab(tabName) {
@@ -66,6 +65,10 @@ function _getRoomForCase(caseId) {
 }
 
 function openRoomForCase(roomId) {
+    if (typeof openRoomDetail === 'function' && roomId) {
+        openRoomDetail(roomId, 'board');
+        return;
+    }
     if (roomId) selectedRoomId = roomId;
     switchView('rooms');
 }
@@ -373,6 +376,8 @@ function renderCasesList(cases, parentIncidents, force = false) {
         cs: cases.map(c => `${c.id}:${c.status}:${c.verdict}:${c.severity}:${c.alert_count}:${c.slm_calls}:${c.updated_at}:${c.parent_incident_id || ''}:${Boolean(c.analyst_note)}`)
     });
     if (!force && signature === lastCasesRenderSignature) return;
+    const casesListEl = document.getElementById('cases-list-view') || document.getElementById('case-panel');
+    if (!force && hasActiveTextSelection(casesListEl)) return;
     lastCasesRenderSignature = signature;
 
     const openCount = cases.filter(c => c.status !== 'CLOSED').length;
@@ -444,55 +449,58 @@ function renderCasesList(cases, parentIncidents, force = false) {
 
     const tbody = document.getElementById('cases-table-body');
     if (tbody) {
-        if (paged.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-10 text-center text-muted-foreground">Không có hồ sơ Case nào khớp bộ lọc.</td></tr>';
-        } else {
-            tbody.innerHTML = paged.map(c => {
-                const statusBadge = c.status === 'CLOSED'
-                    ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-muted text-muted-foreground border border-border">Closed</span>'
-                    : '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">Open</span>';
-                const domainChip = c.domain === 'NETWORK'
-                    ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25">NET</span>'
-                    : '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/25">EP</span>';
-                const targetText = c.domain === 'NETWORK'
-                    ? `${escapeHtml(c.src_ip || 'unknown')} -> ${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')}`
-                    : `Agent ${escapeHtml(c.agent_id || '000')} (${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')})`;
-                const alertCountNum = Number(c.alert_count || (c.incident_alerts || []).length || 0);
-                const parentTag = c.parent_incident_id
-                    ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">${renderIcon('link-2', 'w-2.5 h-2.5')}${escapeHtml(c.parent_incident_id)}</span>`
-                    : '';
-                const noteTag = c.analyst_note
-                    ? `<span title="Có ghi chú Analyst" class="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-300">${renderIcon('file-text', 'w-3 h-3')}</span>`
-                    : '';
+        const scrollWrap = tbody.closest('.overflow-x-auto, .overflow-auto, .overflow-y-auto');
+        preserveScrollTop(scrollWrap, () => {
+            if (paged.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-10 text-center text-muted-foreground">Không có hồ sơ Case nào khớp bộ lọc.</td></tr>';
+            } else {
+                tbody.innerHTML = paged.map(c => {
+                    const statusBadge = c.status === 'CLOSED'
+                        ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-muted text-muted-foreground border border-border">Closed</span>'
+                        : '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">Open</span>';
+                    const domainChip = c.domain === 'NETWORK'
+                        ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25">NET</span>'
+                        : '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/25">EP</span>';
+                    const targetText = c.domain === 'NETWORK'
+                        ? `${escapeHtml(c.src_ip || 'unknown')} -> ${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')}`
+                        : `Agent ${escapeHtml(c.agent_id || '000')} (${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')})`;
+                    const alertCountNum = Number(c.alert_count || (c.incident_alerts || []).length || 0);
+                    const parentTag = c.parent_incident_id
+                        ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">${renderIcon('link-2', 'w-2.5 h-2.5')}${escapeHtml(c.parent_incident_id)}</span>`
+                        : '';
+                    const noteTag = c.analyst_note
+                        ? `<span title="Có ghi chú Analyst" class="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-300">${renderIcon('file-text', 'w-3 h-3')}</span>`
+                        : '';
 
-                return `
-                    <tr onclick="openCaseDetail('${escapeHtml(c.id)}', 'summary')">
-                        <td class="min-w-[260px]">
-                            <div class="flex items-center gap-2">
-                                <span class="font-mono font-semibold text-foreground">${escapeHtml(c.id)}</span>
-                                ${domainChip}
-                                ${parentTag}
-                                ${noteTag}
-                            </div>
-                            <div class="text-xs text-foreground/90 font-medium mt-0.5 line-clamp-1">${escapeHtml(c.title || '')}</div>
-                        </td>
-                        <td class="whitespace-nowrap">
-                            <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${getSeverityChipClass(c.severity)}">${escapeHtml(c.severity || 'LOW')}</span>
-                        </td>
-                        <td class="whitespace-nowrap">${statusBadge}</td>
-                        <td class="whitespace-nowrap">
-                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(c.verdict)}">${escapeHtml(c.verdict || 'UNKNOWN')}</span>
-                        </td>
-                        <td class="whitespace-nowrap font-mono text-foreground">
-                            <span class="font-semibold">${alertCountNum}</span>
-                            <span class="text-muted-foreground text-[11px]"> · SLM ${Number(c.slm_calls || 0)}</span>
-                        </td>
-                        <td class="font-mono text-[11px] text-muted-foreground max-w-[240px] truncate" title="${targetText}">${targetText}</td>
-                        <td class="whitespace-nowrap font-mono text-[11px] text-muted-foreground">${escapeHtml(c.updated_at || c.created_at || '')}</td>
-                    </tr>
-                `;
-            }).join('');
-        }
+                    return `
+                        <tr onclick="openCaseDetail('${escapeHtml(c.id)}', 'summary')">
+                            <td class="min-w-[260px]">
+                                <div class="flex items-center gap-2">
+                                    <span class="font-mono font-semibold text-foreground">${escapeHtml(c.id)}</span>
+                                    ${domainChip}
+                                    ${parentTag}
+                                    ${noteTag}
+                                </div>
+                                <div class="text-xs text-foreground/90 font-medium mt-0.5 line-clamp-1">${escapeHtml(c.title || '')}</div>
+                            </td>
+                            <td class="whitespace-nowrap">
+                                <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${getSeverityChipClass(c.severity)}">${escapeHtml(c.severity || 'LOW')}</span>
+                            </td>
+                            <td class="whitespace-nowrap">${statusBadge}</td>
+                            <td class="whitespace-nowrap">
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(c.verdict)}">${escapeHtml(c.verdict || 'UNKNOWN')}</span>
+                            </td>
+                            <td class="whitespace-nowrap font-mono text-foreground">
+                                <span class="font-semibold">${alertCountNum}</span>
+                                <span class="text-muted-foreground text-[11px]"> · SLM ${Number(c.slm_calls || 0)}</span>
+                            </td>
+                            <td class="font-mono text-[11px] text-muted-foreground max-w-[240px] truncate" title="${targetText}">${targetText}</td>
+                            <td class="whitespace-nowrap font-mono text-[11px] text-muted-foreground">${escapeHtml(c.updated_at || c.created_at || '')}</td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+        });
     }
 
     const pagEl = document.getElementById('cases-pagination');
@@ -588,6 +596,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
         assetCount: matchedAssets.length
     });
     if (!force && sig === lastCaseDetailRenderSignature) return;
+    if (!force && hasActiveTextSelection(detailEl)) return;
     lastCaseDetailRenderSignature = sig;
 
     const topTitle = document.getElementById('topbar-view-title');

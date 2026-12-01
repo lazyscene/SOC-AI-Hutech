@@ -63,62 +63,92 @@ function renderDashboardWave(data) {
         dLine += ` C ${cx} ${y0}, ${cx} ${y1}, ${x1} ${y1}`;
     }
     const dArea = `${dLine} L 1000 72 L 0 72 Z`;
+    const waveSig = `${dLine}|${dArea}`;
+    if (waveSig === lastDashboardWaveSignature) return;
+    lastDashboardWaveSignature = waveSig;
     lineEl.setAttribute('d', dLine);
     areaEl.setAttribute('d', dArea);
 }
 
 function renderDashboardStreamAndVerdicts(data) {
-    document.getElementById('st-total').innerText = data.stats.total_alerts;
-    document.getElementById('st-tp').innerText = data.stats.true_positives;
-    document.getElementById('st-fp').innerText = data.stats.false_positives;
-
     const blockedIps = (data.stats.blocked_ips && data.stats.blocked_ips.length > 0) ? data.stats.blocked_ips : [];
     const epActions = (data.stats.endpoint_actions && data.stats.endpoint_actions.length > 0) ? data.stats.endpoint_actions : [];
     const grdBlocks = Number(data.stats.guardrail_blocks || 0);
     const stBlockedEl = document.getElementById('st-blocked');
-    if (blockedIps.length === 0 && epActions.length === 0 && grdBlocks === 0) {
-        stBlockedEl.textContent = 'Chưa có';
-    } else {
-        const items = [
-            ...blockedIps.map(ip => `<span class="inline-flex items-center gap-1">${renderIcon('flame', 'w-3 h-3 text-rose-500')}<span>pfSense: ${escapeHtml(ip)}</span></span>`),
-            ...epActions.map(a => `<span class="inline-flex items-center gap-1">${renderIcon('shield', 'w-3 h-3 text-amber-500')}<span>${escapeHtml(a)}</span></span>`),
-            ...(grdBlocks > 0 ? [`<span class="inline-flex items-center gap-1">${renderIcon('shield-alert', 'w-3 h-3 text-emerald-500')}<span>Safety Gate: đã chặn ${grdBlocks} lệnh</span></span>`] : []),
-        ];
-        stBlockedEl.innerHTML = items.join(' <span class="text-muted-foreground mx-1">|</span> ');
+    const statsSig = JSON.stringify({
+        total: data.stats.total_alerts,
+        tp: data.stats.true_positives,
+        fp: data.stats.false_positives,
+        blockedIps,
+        epActions,
+        grdBlocks,
+    });
+    if (statsSig !== lastDashboardStatsSignature && (!stBlockedEl || !hasActiveTextSelection(stBlockedEl))) {
+        lastDashboardStatsSignature = statsSig;
+        const stTotalEl = document.getElementById('st-total');
+        const stTpEl = document.getElementById('st-tp');
+        const stFpEl = document.getElementById('st-fp');
+        if (stTotalEl) stTotalEl.innerText = data.stats.total_alerts;
+        if (stTpEl) stTpEl.innerText = data.stats.true_positives;
+        if (stFpEl) stFpEl.innerText = data.stats.false_positives;
+        if (stBlockedEl) {
+            if (blockedIps.length === 0 && epActions.length === 0 && grdBlocks === 0) {
+                stBlockedEl.textContent = 'Chưa có';
+            } else {
+                const items = [
+                    ...blockedIps.map(ip => `<span class="inline-flex items-center gap-1">${renderIcon('flame', 'w-3 h-3 text-rose-500')}<span>pfSense: ${escapeHtml(ip)}</span></span>`),
+                    ...epActions.map(a => `<span class="inline-flex items-center gap-1">${renderIcon('shield', 'w-3 h-3 text-amber-500')}<span>${escapeHtml(a)}</span></span>`),
+                    ...(grdBlocks > 0 ? [`<span class="inline-flex items-center gap-1">${renderIcon('shield-alert', 'w-3 h-3 text-emerald-500')}<span>Safety Gate: đã chặn ${grdBlocks} lệnh</span></span>`] : []),
+                ];
+                stBlockedEl.innerHTML = items.join(' <span class="text-muted-foreground mx-1">|</span> ');
+            }
+        }
     }
 
     const streamBox = document.getElementById('stream-box');
-    if (!data.reasoning_stream || data.reasoning_stream.length === 0) {
-        streamBox.innerHTML = '<div class="h-full flex items-center justify-center text-muted-foreground font-mono text-xs">[Hệ thống sẵn sàng. Đang lắng nghe sự kiện từ pfSense, Wazuh & Threat Intel...]</div>';
-    } else {
-        streamBox.innerHTML = data.reasoning_stream.map(s => {
-            let tagColor = 'text-cyan-700 dark:text-cyan-300';
-            if (s.type === 'ALERT') tagColor = 'text-amber-600 dark:text-yellow-400 font-bold';
-            else if (s.type === 'CASE') tagColor = 'text-amber-700 dark:text-amber-300 font-semibold';
-            else if (s.type === 'THOUGHT') tagColor = 'text-purple-700 dark:text-purple-400';
-            else if (s.type === 'TOOL') tagColor = 'text-indigo-700 dark:text-indigo-400 font-semibold';
-            else if (s.type === 'SAFETY') tagColor = 'text-emerald-700 dark:text-emerald-400 font-bold';
-            else if (s.type === 'VERDICT') tagColor = 'text-rose-700 dark:text-rose-400 font-bold';
-            else if (s.type === 'ERROR') tagColor = 'text-red-600 dark:text-red-400 font-bold';
+    const streamSig = JSON.stringify((data.reasoning_stream || []).map(s => [s.time, s.type, s.message]));
+    if (streamBox && streamSig !== lastDashboardStreamSignature && !hasActiveTextSelection(streamBox)) {
+        lastDashboardStreamSignature = streamSig;
+        preserveScrollTop(streamBox, () => {
+            if (!data.reasoning_stream || data.reasoning_stream.length === 0) {
+                streamBox.innerHTML = '<div class="h-full flex items-center justify-center text-muted-foreground font-mono text-xs">[Hệ thống sẵn sàng. Đang lắng nghe sự kiện từ pfSense, Wazuh & Threat Intel...]</div>';
+            } else {
+                streamBox.innerHTML = data.reasoning_stream.map(s => {
+                    let tagColor = 'text-cyan-700 dark:text-cyan-300';
+                    if (s.type === 'ALERT') tagColor = 'text-amber-600 dark:text-yellow-400 font-bold';
+                    else if (s.type === 'CASE') tagColor = 'text-amber-700 dark:text-amber-300 font-semibold';
+                    else if (s.type === 'THOUGHT') tagColor = 'text-purple-700 dark:text-purple-400';
+                    else if (s.type === 'TOOL') tagColor = 'text-indigo-700 dark:text-indigo-400 font-semibold';
+                    else if (s.type === 'SAFETY') tagColor = 'text-emerald-700 dark:text-emerald-400 font-bold';
+                    else if (s.type === 'VERDICT') tagColor = 'text-rose-700 dark:text-rose-400 font-bold';
+                    else if (s.type === 'ERROR') tagColor = 'text-red-600 dark:text-red-400 font-bold';
 
-            return `<div class="border-b border-border/60 pb-1 leading-relaxed text-foreground/90">
-                <span class="text-muted-foreground">[${escapeHtml(s.time)}]</span>
-                <span class="${tagColor}">[${escapeHtml(s.type)}]</span>
-                ${escapeHtml(s.message)}
-            </div>`;
-        }).join('');
+                    return `<div class="border-b border-border/60 pb-1 leading-relaxed text-foreground/90">
+                        <span class="text-muted-foreground">[${escapeHtml(s.time)}]</span>
+                        <span class="${tagColor}">[${escapeHtml(s.type)}]</span>
+                        ${escapeHtml(s.message)}
+                    </div>`;
+                }).join('');
+            }
+        });
     }
 
     const decisionBox = document.getElementById('decision-box');
-    if (!data.decisions || data.decisions.length === 0) {
-        decisionBox.innerHTML = `
-            <div class="h-full flex flex-col items-center justify-center text-center p-6 text-muted-foreground border border-dashed border-border rounded-xl">
-                <div class="mb-2 text-muted-foreground/70">${renderIcon('shield-check', 'w-8 h-8')}</div>
-                <div class="font-semibold text-foreground/80">Chưa có phán quyết nào</div>
-                <div class="text-xs text-muted-foreground mt-1">Hệ thống đang trực chiến. Bấm nút <b>"Giả Lập Alert"</b> trên thanh công cụ để kiểm tra phản ứng Qwen AI &amp; Threat Intel.</div>
-            </div>`;
-    } else {
-        decisionBox.innerHTML = data.decisions.map(d => {
+    const decisionsSig = JSON.stringify(data.decisions || []);
+    if (!decisionBox || decisionsSig === lastDashboardDecisionsSignature || hasActiveTextSelection(decisionBox)) {
+        return;
+    }
+    lastDashboardDecisionsSignature = decisionsSig;
+    preserveScrollTop(decisionBox, () => {
+        if (!data.decisions || data.decisions.length === 0) {
+            decisionBox.innerHTML = `
+                <div class="h-full flex flex-col items-center justify-center text-center p-6 text-muted-foreground border border-dashed border-border rounded-xl">
+                    <div class="mb-2 text-muted-foreground/70">${renderIcon('shield-check', 'w-8 h-8')}</div>
+                    <div class="font-semibold text-foreground/80">Chưa có phán quyết nào</div>
+                    <div class="text-xs text-muted-foreground mt-1">Hệ thống đang trực chiến. Bấm nút <b>"Giả Lập Alert"</b> trên thanh công cụ để kiểm tra phản ứng Qwen AI &amp; Threat Intel.</div>
+                </div>`;
+        } else {
+            decisionBox.innerHTML = data.decisions.map(d => {
             let borderClass = 'border-l-slate-400';
             let verdictBadge = '<span class="text-[11px] px-2.5 py-0.5 rounded-full font-mono font-bold bg-muted text-muted-foreground border border-border">UNKNOWN</span>';
 
@@ -196,5 +226,6 @@ function renderDashboardStreamAndVerdicts(data) {
                 </div>
             `;
         }).join('');
-    }
+        }
+    });
 }

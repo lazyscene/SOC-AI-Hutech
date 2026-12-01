@@ -30,9 +30,16 @@ let selectedAlertId = '';
 let alertBackContext = null;
 let alertPage = 1;
 let alertPageSize = 25;
+let alertViewMode = 'split';
+let alertQuickQueue = 'OPEN';
+let alertSortBy = 'time_desc';
+let alertFilterPanelOpen = false;
+let activeAlertDetailTab = 'overview';
+let alertRawMode = 'raw';
 const alertRawExpanded = {};
 const alertDrafts = {};
 let lastAlertsRenderSignature = '';
+let lastAlertsQueueSignature = '';
 let lastAlertDetailRenderSignature = '';
 
 // MISP state
@@ -42,13 +49,38 @@ let mispSearchTimeout = null;
 let cachedAssetsData = [];
 let lastAssetsRenderSignature = '';
 
-// Contingency Rooms cache
+// Contingency Rooms cache & Master-Detail state
 let cachedRoomsData = [];
 let cachedTacticalDecisions = [];
+let cachedControlAuditLogs = [];
 let selectedRoomId = '';
 let draggedCaseId = '';
 let lastRoomsRenderSignature = '';
 let lastRoomSelectSignature = '';
-let activeRoomSubTab = 'all';
+let lastRoomChatSignature = '';
+let lastStreamDecisionSignature = '';
+let lastMasterDecisionsSignature = '';
+let lastMasterDetailSignature = '';
+let roomsViewMode = 'list';
+let roomsListFilterState = '';
+let roomsListSearch = '';
+let roomsArchivedExpanded = false;
+let isEditingRoomName = false;
+let activeRoomSubTab = 'board';
+let streamDecisionPanelOpen = true;
+let streamSelectedDecisionId = '';
+let selectedDecisionId = '';
+let decisionFilterStatus = 'ALL';
+let decisionFilterCaseId = '';
+let decisionSearch = '';
+let roomAvailableCasesSearch = '';
 let roomStreamSearch = '';
 const roomStreamLanes = { COMMANDER: true, AI_AGENT: true, SYSTEM: true };
+
+// Dashboard live-render signatures & polling mutex
+let lastDashboardWaveSignature = '';
+let lastDashboardStatsSignature = '';
+let lastDashboardStreamSignature = '';
+let lastDashboardDecisionsSignature = '';
+let isStateRefreshing = false;
+let lastDashboardState = null;

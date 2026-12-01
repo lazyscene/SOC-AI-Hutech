@@ -189,3 +189,35 @@ function getTriageStatusMeta(status) {
         chipClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
     };
 }
+
+function hasActiveTextSelection(containerEl = null) {
+    if (typeof window === 'undefined' || !window || !window.getSelection) return false;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.toString().trim()) return false;
+    if (!containerEl) return true;
+    try {
+        const anchor = sel.anchorNode;
+        const focus = sel.focusNode;
+        return Boolean((anchor && containerEl.contains(anchor)) || (focus && containerEl.contains(focus)));
+    } catch (_) {
+        return false;
+    }
+}
+
+function preserveScrollTop(el, renderFn) {
+    if (!el) {
+        renderFn();
+        return;
+    }
+    const prevTop = el.scrollTop;
+    const prevLeft = el.scrollLeft;
+    renderFn();
+    el.scrollTop = prevTop;
+    el.scrollLeft = prevLeft;
+}
+
+function stripVolatileBoardFields(board) {
+    if (!board || typeof board !== 'object') return board;
+    const { refreshed_at, ...rest } = board;
+    return rest;
+}

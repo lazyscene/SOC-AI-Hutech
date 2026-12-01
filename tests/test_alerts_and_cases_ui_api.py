@@ -1,6 +1,7 @@
 """Unit & Integration Tests for Individual Alert Detail, Metadata Editing & Case Notes API."""
 
 import os
+import re
 import sys
 import tempfile
 import types
@@ -289,6 +290,33 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
         case_patched = patch_case_note("CASE-0001", {"note": "Case note từ Web UI"})
         self.assertTrue(case_patched["success"])
         self.assertEqual(case_patched["case"]["analyst_note"], "Case note từ Web UI")
+
+    def test_index_html_injects_static_asset_cache_busters(self):
+        try:
+            from web.routes import _render_index_html_with_asset_versions
+        except ImportError:
+            fake_fastapi = types.ModuleType("fastapi")
+
+            class _FakeRouter:
+                def _dec(self, *args, **kwargs):
+                    return lambda fn: fn
+
+                get = post = patch = delete = _dec
+
+            fake_fastapi.APIRouter = _FakeRouter
+            fake_fastapi.Body = lambda default=None: default
+            fake_resp = types.ModuleType("fastapi.responses")
+            fake_resp.HTMLResponse = object
+            with patch.dict(sys.modules, {"fastapi": fake_fastapi, "fastapi.responses": fake_resp}):
+                from web.routes import _render_index_html_with_asset_versions
+
+        html = _render_index_html_with_asset_versions()
+        static_refs = re.findall(r"""(?:src|href)=["'](/static/(?:js|css|vendor)/[^"']+)["']""", html)
+        self.assertGreaterEqual(len(static_refs), 10)
+        for ref in static_refs:
+            self.assertRegex(ref, r"""^/static/(?:js|css|vendor)/[^"']+\?v=\d+$""")
+        unversioned = re.findall(r"""(?:src|href)=["']/static/(?:js|css)/[^"'?]+["']""", html)
+        self.assertEqual(unversioned, [])
 
 
 if __name__ == "__main__":

@@ -52,6 +52,10 @@ function switchView(viewName, opts = {}) {
         selectedAlertId = '';
         alertBackContext = null;
     }
+    if (viewName === 'rooms' && !opts.preserveDetail) {
+        roomsViewMode = 'list';
+        isEditingRoomName = false;
+    }
 
     Object.keys(VIEW_META).forEach(k => {
         const sec = document.getElementById(VIEW_META[k].sectionId);
@@ -76,16 +80,25 @@ function switchView(viewName, opts = {}) {
             topTitle.textContent = `Cases / ${selectedCaseId}`;
         } else if (viewName === 'alerts' && selectedAlertId) {
             topTitle.textContent = `Alerts / ${selectedAlertId}`;
+        } else if (viewName === 'rooms' && roomsViewMode === 'detail' && selectedRoomId) {
+            topTitle.textContent = `Contingency Rooms / ${selectedRoomId}`;
         } else {
             topTitle.textContent = VIEW_META[viewName].title;
         }
     }
 
-    if (viewName === 'cases') renderCasesFromCache(true);
-    else if (viewName === 'alerts' && typeof renderAlertsFromCache === 'function') renderAlertsFromCache(true);
-    else if (viewName === 'assets') renderAssetsFromCache(true);
-    else if (viewName === 'rooms') renderContingencyRoomsFromCache(true);
-    else if (viewName === 'misp') loadMispIocs();
+    try {
+        if (viewName === 'dashboard' && lastDashboardState) {
+            renderDashboardWave(lastDashboardState);
+            renderDashboardStreamAndVerdicts(lastDashboardState);
+        } else if (viewName === 'cases') renderCasesFromCache(false);
+        else if (viewName === 'alerts' && typeof renderAlertsFromCache === 'function') renderAlertsFromCache(false);
+        else if (viewName === 'assets') renderAssetsFromCache(false);
+        else if (viewName === 'rooms') renderContingencyRoomsFromCache(false);
+        else if (viewName === 'misp') loadMispIocs();
+    } catch (err) {
+        console.error('Lỗi chuyển tab ' + viewName + ':', err);
+    }
 
     toggleMobileSidebar(false);
 }
@@ -127,9 +140,23 @@ function onGlobalSearchInput() {
         if (mSearch) mSearch.value = val;
         onMispSearchInput();
     } else if (activeView === 'rooms') {
-        const rSearch = document.getElementById('room-stream-search');
-        if (rSearch) rSearch.value = val;
-        onRoomStreamSearch();
+        if (roomsViewMode === 'list') {
+            const rlSearch = document.getElementById('rooms-list-search');
+            if (rlSearch) rlSearch.value = val;
+            if (typeof onRoomsListFilterChange === 'function') onRoomsListFilterChange();
+        } else if (activeRoomSubTab === 'decisions') {
+            const dSearch = document.getElementById('room-dec-search');
+            if (dSearch) dSearch.value = val;
+            if (typeof onDecisionFilterChange === 'function') onDecisionFilterChange();
+        } else if (activeRoomSubTab === 'cases') {
+            const rcSearch = document.getElementById('room-cases-avail-search');
+            if (rcSearch) rcSearch.value = val;
+            if (typeof onRoomAvailableCasesSearch === 'function') onRoomAvailableCasesSearch();
+        } else {
+            const rSearch = document.getElementById('room-stream-search');
+            if (rSearch) rSearch.value = val;
+            if (typeof onRoomStreamSearch === 'function') onRoomStreamSearch();
+        }
     }
 }
 

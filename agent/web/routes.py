@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import threading
 from datetime import datetime
@@ -463,8 +464,33 @@ def sync_misp_feeds():
     except Exception as e:
         return {"success": False, "message": f"Lỗi đồng bộ feed: {str(e)}"}
 
+_WEB_DIR = os.path.dirname(os.path.abspath(__file__))
+_STATIC_DIR = os.path.join(_WEB_DIR, "static")
+_INDEX_HTML_PATH = os.path.join(_WEB_DIR, "templates", "index.html")
+_STATIC_ASSET_RE = re.compile(r"""(src|href)=(["'])(/static/[^"'?]+)\2""")
+
+
+def _render_index_html_with_asset_versions() -> str:
+    """Inject file mtime cache-busters (`?v=<mtime>`) into `/static/*` tags in index.html."""
+    with open(_INDEX_HTML_PATH, "r", encoding="utf-8") as f:
+        html = f.read()
+
+    def _replace_static_url(match: re.Match) -> str:
+        attr, quote, url = match.group(1), match.group(2), match.group(3)
+        rel_path = url[len("/static/"):].lstrip("/")
+        full_path = os.path.normpath(os.path.join(_STATIC_DIR, rel_path))
+        static_root = os.path.normpath(_STATIC_DIR)
+        if full_path.startswith(static_root + os.sep) and os.path.isfile(full_path):
+            ver = int(os.path.getmtime(full_path))
+            return f"{attr}={quote}{url}?v={ver}{quote}"
+        return match.group(0)
+
+    return _STATIC_ASSET_RE.sub(_replace_static_url, html)
+
+
 @router.get("/", response_class=HTMLResponse)
 def get_ui():
-    html_path = os.path.join(os.path.dirname(__file__), "templates", "index.html")
-    with open(html_path, "r", encoding="utf-8") as f:
-        return f.read()
+    return HTMLResponse(
+        content=_render_index_html_with_asset_versions(),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )

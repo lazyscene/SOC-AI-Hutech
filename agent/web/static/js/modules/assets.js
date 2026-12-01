@@ -51,6 +51,8 @@ function renderAssetsFromCache(force = false) {
 
     const signature = JSON.stringify(assets) + '|' + searchQuery + '|' + labelFilter;
     if (!force && signature === lastAssetsRenderSignature) return;
+    const assetsPanelEl = document.getElementById('asset-panel') || document.getElementById('asset-table-body')?.closest('section');
+    if (!force && hasActiveTextSelection(assetsPanelEl)) return;
     lastAssetsRenderSignature = signature;
 
     const totalCasesLinked = assets.reduce((acc, a) => acc + (a.case_count || 0), 0);
@@ -70,8 +72,15 @@ function renderAssetsFromCache(force = false) {
 
     const tbody = document.getElementById('asset-table-body');
     if (!tbody) return;
+    const scrollWrap = tbody.closest('.overflow-auto, .overflow-y-auto, .overflow-x-auto');
+    const prevTop = scrollWrap ? scrollWrap.scrollTop : 0;
+    const prevLeft = scrollWrap ? scrollWrap.scrollLeft : 0;
     if (filtered.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" class="p-6 text-center text-muted-foreground">Không tìm thấy thiết bị nào khớp bộ lọc.</td></tr>';
+        if (scrollWrap) {
+            scrollWrap.scrollTop = prevTop;
+            scrollWrap.scrollLeft = prevLeft;
+        }
         return;
     }
 
@@ -149,6 +158,10 @@ function renderAssetsFromCache(force = false) {
             </tr>
         `;
     }).join('');
+    if (scrollWrap) {
+        scrollWrap.scrollTop = prevTop;
+        scrollWrap.scrollLeft = prevLeft;
+    }
 }
 
 function editAssetItem(assetId) {

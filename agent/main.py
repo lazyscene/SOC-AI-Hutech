@@ -4,6 +4,7 @@ import time
 import uvicorn
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from web.routes import router as web_router
 from web.state import log_event, load_persistent_state
@@ -38,6 +39,20 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(title="AI Agent Mini SOC Visualizer", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def add_cache_headers(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    elif path == "/api/state":
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "static")
 os.makedirs(_STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
