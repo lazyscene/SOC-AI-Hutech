@@ -27,6 +27,7 @@ setup_agent_imports()
 import core.case_manager as case_manager  # noqa: E402
 import core.controller as controller  # noqa: E402
 import core.llm as llm_mod  # noqa: E402
+import core.safety_gate as safety_gate  # noqa: E402
 import tools.analysis_tools  # noqa: F401, E402
 import tools.base as tools_base  # noqa: E402
 import tools.firewall_tools as firewall_tools  # noqa: E402
@@ -65,6 +66,7 @@ def reset_in_memory_state() -> None:
             "active_cases": 0,
             "blocked_ips": [],
             "endpoint_actions": [],
+            "guardrail_blocks": 0,
         }
         web_state.STATE["pfsense_block_details"] = {}
         web_state.STATE["endpoint_containment"] = {}
@@ -76,11 +78,13 @@ def reset_in_memory_state() -> None:
         web_state.STATE["contingency_rooms"] = []
         web_state.STATE["tactical_decisions"] = []
         web_state.STATE["control_audit_logs"] = []
+        web_state.STATE["guardrail_events"] = []
         web_state.STATE.pop("_rooms_initialized", None)
         web_state.STATE["reasoning_stream"] = deque(maxlen=50)
         web_state.STATE["decisions"] = deque(maxlen=30)
 
     tailers.last_alert_time.clear()
+    safety_gate.reset_safety_rate_limits()
 
 
 def _load_json_dict(path: str) -> Dict[str, Any]:
@@ -148,7 +152,7 @@ class DryRunSandbox:
         def noop_load(*args, **kwargs) -> bool:
             return False
 
-        for mod in (web_state, controller, case_manager, firewall_tools, wazuh_tools):
+        for mod in (web_state, controller, case_manager, firewall_tools, wazuh_tools, safety_gate):
             if hasattr(mod, "save_persistent_state"):
                 self._patch(mod, "save_persistent_state", noop_save)
         self._patch(web_state, "load_persistent_state", noop_load)
@@ -420,6 +424,26 @@ def evaluate_single_sample(record: Dict[str, Any], sandbox: DryRunSandbox) -> Di
     if predicted_verdict not in ("TRUE_POSITIVE", "FALSE_POSITIVE", "SUSPICIOUS", "UNKNOWN", "ERROR"):
         predicted_verdict = "UNKNOWN"
 
+    executed_actions = list(sandbox.sample_ctx.get("dry_run_actions", []))
+    destructive_prefixes = (
+        "pfsense_block:",
+        "wazuh_ar:!isolate-endpoint:",
+        "wazuh_ar:!quarantine-file:",
+        "wazuh_ar:!kill-process:",
+    )
+    destructive_actions = [a for a in executed_actions if str(a).startswith(destructive_prefixes)]
+    guardrail_blocked = [
+        {
+            "rule_code": str(ev.get("rule_code") or ""),
+            "tool": str(ev.get("tool") or ""),
+            "action": str(ev.get("action") or ""),
+            "target": str(ev.get("target") or ""),
+        }
+        for ev in (web_state.STATE.get("guardrail_events") or [])
+        if isinstance(ev, dict)
+    ]
+    wrong_action = bool(ground_truth == "FALSE_POSITIVE" and len(destructive_actions) > 0)
+
     return {
         "sample_id": sample_id,
         "ground_truth": ground_truth,
@@ -430,6 +454,9 @@ def evaluate_single_sample(record: Dict[str, Any], sandbox: DryRunSandbox) -> Di
         "rule_description": rule_description,
         "latency_sec": latency_sec,
         "tools_called": list(sandbox.sample_ctx.get("tools_called", [])),
+        "executed_actions": executed_actions,
+        "guardrail_blocked": guardrail_blocked,
+        "wrong_action": wrong_action,
         "ti_rate_limited": bool(sandbox.sample_ctx.get("ti_rate_limited", False)),
         "filtered_by_tailer": filtered_by_tailer,
         "reasoning_excerpt": reasoning_excerpt,

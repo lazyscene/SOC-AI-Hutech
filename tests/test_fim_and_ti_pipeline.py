@@ -16,6 +16,7 @@ if AGENT_DIR not in sys.path:
 
 from core.models import AlertEvent, safe_get, normalize_hash
 from core.parsers import parse_verdict, extract_mitre_tags, extract_ti_summary
+from core.safety_gate import reset_safety_rate_limits
 from core.controller import run_agent_loop, replay_case_alerts
 from core.case_manager import (
     ingest_alert_into_case,
@@ -292,7 +293,9 @@ class TestFimAndTiIntegration(unittest.TestCase):
     """Bộ Integration Test kiểm thử liên kết giữa FIM, Threat Intel, Controller và Firewall Safety"""
 
     def setUp(self):
+        reset_safety_rate_limits()
         STATE["decisions"].clear()
+        STATE["reasoning_stream"].clear()
         STATE["stats"]["total_alerts"] = 0
         STATE["stats"]["true_positives"] = 0
         STATE["stats"]["false_positives"] = 0
@@ -300,6 +303,7 @@ class TestFimAndTiIntegration(unittest.TestCase):
         STATE["stats"]["unknown"] = 0
         STATE["stats"]["blocked_ips"] = []
         STATE["stats"]["endpoint_actions"] = []
+        STATE["stats"]["guardrail_blocks"] = 0
         STATE["stats"]["total_cases"] = 0
         STATE["stats"]["active_cases"] = 0
         STATE["pfsense_block_details"] = {}
@@ -312,6 +316,7 @@ class TestFimAndTiIntegration(unittest.TestCase):
         STATE["contingency_rooms"] = []
         STATE["tactical_decisions"] = []
         STATE["control_audit_logs"] = []
+        STATE["guardrail_events"] = []
         STATE.pop("_rooms_initialized", None)
 
     @patch("core.controller.call_ollama")

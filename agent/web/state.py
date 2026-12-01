@@ -32,7 +32,8 @@ STATE = {
         "total_cases": 0,
         "active_cases": 0,
         "blocked_ips": [],
-        "endpoint_actions": []
+        "endpoint_actions": [],
+        "guardrail_blocks": 0,
     },
     "pfsense_block_details": {},
     "endpoint_containment": {},
@@ -44,6 +45,7 @@ STATE = {
     "contingency_rooms": [],
     "tactical_decisions": [],
     "control_audit_logs": [],
+    "guardrail_events": [],
     "reasoning_stream": deque(maxlen=50),
     "decisions": deque(maxlen=30)
 }
@@ -69,6 +71,7 @@ def save_persistent_state(state_file: Optional[str] = None) -> bool:
                     "active_cases": sum(1 for c in STATE.get("cases", []) if isinstance(c, dict) and c.get("status") != "CLOSED"),
                     "blocked_ips": list(STATE["stats"].get("blocked_ips", [])),
                     "endpoint_actions": list(STATE["stats"].get("endpoint_actions", [])),
+                    "guardrail_blocks": int(STATE["stats"].get("guardrail_blocks", 0) or 0),
                 },
                 "pfsense_block_details": dict(STATE.get("pfsense_block_details", {})),
                 "endpoint_containment": dict(STATE.get("endpoint_containment", {})),
@@ -80,6 +83,7 @@ def save_persistent_state(state_file: Optional[str] = None) -> bool:
                 "contingency_rooms": list(STATE.get("contingency_rooms", [])),
                 "tactical_decisions": list(STATE.get("tactical_decisions", [])),
                 "control_audit_logs": list(STATE.get("control_audit_logs", [])),
+                "guardrail_events": list(STATE.get("guardrail_events", []))[:200],
                 "decisions": list(STATE.get("decisions", [])),
                 "reasoning_stream": list(STATE.get("reasoning_stream", [])),
                 "saved_at": format_vn_time(fmt="%Y-%m-%d %H:%M:%S"),
@@ -113,13 +117,18 @@ def load_persistent_state(state_file: Optional[str] = None) -> bool:
 
             saved_stats = data.get("stats", {})
             if isinstance(saved_stats, dict):
-                for key in ["total_alerts", "true_positives", "false_positives", "suspicious", "unknown", "total_cases", "active_cases"]:
+                for key in ["total_alerts", "true_positives", "false_positives", "suspicious", "unknown", "total_cases", "active_cases", "guardrail_blocks"]:
                     if key in saved_stats:
                         STATE["stats"][key] = int(saved_stats.get(key, 0) or 0)
                 if isinstance(saved_stats.get("blocked_ips"), list):
                     STATE["stats"]["blocked_ips"] = list(saved_stats["blocked_ips"])
                 if isinstance(saved_stats.get("endpoint_actions"), list):
                     STATE["stats"]["endpoint_actions"] = list(saved_stats["endpoint_actions"])
+
+            if isinstance(data.get("guardrail_events"), list):
+                STATE["guardrail_events"] = [
+                    dict(x) for x in data["guardrail_events"][:200] if isinstance(x, dict)
+                ]
 
             if isinstance(data.get("pfsense_block_details"), dict):
                 STATE["pfsense_block_details"] = dict(data["pfsense_block_details"])

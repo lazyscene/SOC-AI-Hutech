@@ -6,6 +6,13 @@ import requests
 import urllib3
 from tools.base import register_tool
 from web.state import STATE, log_event, save_persistent_state, format_vn_time
+from core.safety_gate import (
+    PROTECTED_AGENT_IDS,
+    record_guardrail_event,
+    validate_safe_endpoint_path,
+    validate_safe_restore_path,
+    validate_safe_target_agent,
+)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -13,24 +20,7 @@ WAZUH_API_URL = os.getenv("WAZUH_API_URL", "https://127.0.0.1:55000").rstrip("/"
 WAZUH_API_USERNAME = os.getenv("WAZUH_API_USERNAME", "wazuh-wui")
 WAZUH_API_PASSWORD = os.getenv("WAZUH_API_PASSWORD", "MyS3cr3tP4ssw0rd.!")
 
-# Chốt chặn an toàn: Tuyệt đối không tác động lên Wazuh Manager (000) hoặc ID rác
-PROTECTED_AGENT_IDS = {"000", "local", "wazuh-manager", "unknown", "none", ""}
-
-# Bảo vệ file/thư mục cốt lõi của hệ điều hành khỏi bị cách ly nhầm
-PROTECTED_PATH_PREFIXES = (
-    "/bin/",
-    "/sbin/",
-    "/usr/bin/",
-    "/usr/sbin/",
-    "/lib/",
-    "/lib64/",
-    "/etc/passwd",
-    "/etc/shadow",
-    "/boot/",
-    "c:\\windows\\system32",
-    "c:\\windows\\syswow64",
-)
-
+# Chốt chặn an toàn được quản lý tập trung trong core.safety_gate (giữ alias tương thích ngược)
 _TOKEN_CACHE: Dict[str, Any] = {
     "token": None,
     "expires_at": 0.0,
@@ -40,28 +30,12 @@ JWT_CACHE_TTL_SECONDS = 800
 
 def validate_target_agent(agent_id: str) -> Tuple[bool, str]:
     """Kiểm tra agent_id hợp lệ và không nằm trong danh sách bảo vệ (như 000 wazuh-manager)."""
-    if not agent_id or not isinstance(agent_id, str):
-        return False, "Từ chối Wazuh AR: agent_id rỗng hoặc không hợp lệ."
-
-    clean_id = agent_id.strip().lower()
-    if clean_id in PROTECTED_AGENT_IDS:
-        return False, f"Từ chối Wazuh AR: Không được phép tác động lên Agent bảo vệ/hệ thống ('{agent_id}')."
-
-    return True, agent_id.strip()
+    return validate_safe_target_agent(agent_id)
 
 
 def validate_quarantine_path(file_path: str) -> Tuple[bool, str]:
-    """Kiểm tra đường dẫn tệp có an toàn để cách ly không (chặn file nhị phân cốt lõi của OS)."""
-    if not file_path or not isinstance(file_path, str):
-        return False, "Đường dẫn tệp trống."
-
-    clean_path = file_path.strip()
-    norm_lower = clean_path.lower()
-    for prefix in PROTECTED_PATH_PREFIXES:
-        if norm_lower.startswith(prefix):
-            return False, f"Từ chối cách ly tệp hệ thống cốt lõi: '{clean_path}'."
-
-    return True, clean_path
+    """Kiểm tra đường dẫn tệp có an toàn để cách ly không (chặn path traversal & file hệ thống cốt lõi)."""
+    return validate_safe_endpoint_path(file_path)
 
 
 def get_wazuh_jwt_token(force_refresh: bool = False) -> Optional[str]:
@@ -301,7 +275,7 @@ WAZUH_ENDPOINT_SCHEMA = {
         "Thuc thi phan ung tren may tram qua Wazuh Active Response API (:55000) sau khi dieu tra: "
         "dung 'release_isolation' de mo co lap mang nhung VAN GIU cach ly file neu ma doc chua thuc thi/khong lay lan; "
         "dung 'keep_isolated' de giu nguyen co lap mang neu ma doc da thuc thi va co nguy co lay lan; "
-        "dung 'quarantine_file' de cach ly file chi dinh; dung 'restore_file' de khoi phuc file da cach ly."
+        "dung 'quarantine_file' de cach ly file chi dinh; dung 'fast_contain' de kich hoat cach ly + co lap khan cap."
     ),
     "parameters": {
         "type": "object",
@@ -309,10 +283,10 @@ WAZUH_ENDPOINT_SCHEMA = {
             "agent_id": {"type": "string", "description": "ID cua Wazuh Agent bi anh huong (vi du: 002, 003)"},
             "action": {
                 "type": "string",
-                "enum": ["release_isolation", "keep_isolated", "fast_contain", "quarantine_file", "restore_file"],
+                "enum": ["release_isolation", "keep_isolated", "fast_contain", "quarantine_file"],
                 "description": "Hanh dong phan ung tai may tram",
             },
-            "file_path": {"type": "string", "description": "Duong dan file doc hai can cach ly hoac khoi phuc"},
+            "file_path": {"type": "string", "description": "Duong dan file doc hai can cach ly"},
             "reason": {"type": "string", "description": "Ly do quyet dinh thuc thi"},
         },
         "required": ["agent_id", "action", "reason"],
@@ -327,6 +301,7 @@ def tool_wazuh_endpoint_response(
     file_path: str = "",
     reason: str = "Post-investigation adaptive containment",
     case_id: str = "",
+    caller: str = "direct",
 ):
     """
     GIAI ĐOẠN 2 (Post-Investigation Decision):
@@ -334,7 +309,7 @@ def tool_wazuh_endpoint_response(
     - keep_isolated: Giữ nguyên khóa cô lập mạng và cách ly tệp độc hại.
     - fast_contain: Kích hoạt phản ứng nhanh Giai đoạn 1 nếu chưa chạy trước đó.
     - quarantine_file: Cách ly một tệp cụ thể trên endpoint qua !quarantine-file.
-    - restore_file: Khôi phục một tệp đã cách ly về vị trí gốc qua !restore-file.
+    - restore_file: Khôi phục một tệp đã cách ly về vị trí gốc qua !restore-file (chỉ Commander/Human Gate).
     """
     is_valid, clean_agent_or_err = validate_target_agent(agent_id)
     if not is_valid:
@@ -342,6 +317,22 @@ def tool_wazuh_endpoint_response(
 
     clean_agent = clean_agent_or_err
     act = (action or "").strip().lower()
+
+    if act == "restore_file" and str(caller or "").strip().lower() == "llm_auto":
+        deny_msg = (
+            "Từ chối Wazuh AR [SAFETY GATE]: AI tự động không có quyền khôi phục tệp đã cách ly (restore_file)."
+        )
+        record_guardrail_event(
+            rule_code="GRD_FORBIDDEN_AUTONOMOUS_RESTORE",
+            tool="tool_wazuh_endpoint_response",
+            action=act,
+            target=f"{clean_agent}|{file_path}" if file_path else clean_agent,
+            reason=deny_msg,
+            caller="llm_auto",
+            case_id=case_id,
+        )
+        return deny_msg
+
     now_ts = time.time()
     now_str = format_vn_time(now_ts)
     containment_map = STATE.setdefault("endpoint_containment", {})
@@ -354,14 +345,6 @@ def tool_wazuh_endpoint_response(
     })
 
     target_file = (file_path or record.get("quarantined_file") or "").strip()
-    if act != "restore_file" and target_file:
-        path_ok, path_res = validate_quarantine_path(target_file)
-        if path_ok and path_res not in record.get("quarantined_files", []):
-            record.setdefault("quarantined_files", []).append(path_res)
-            record["quarantined_file"] = path_res
-            record["file_quarantined"] = True
-        if path_ok and case_id:
-            record.setdefault("quarantined_file_cases", {})[path_res] = case_id
 
     if act == "fast_contain":
         res = execute_phase1_fast_containment(
@@ -408,7 +391,27 @@ def tool_wazuh_endpoint_response(
     if act == "restore_file":
         if not target_file:
             return "Từ chối Wazuh AR: Thiếu đường dẫn file cần khôi phục."
-        path_ok, path_res = validate_quarantine_path(target_file)
+        norm_target_lower = target_file.strip().lower()
+        existing_q_files = [str(x).strip().lower() for x in (record.get("quarantined_files") or [])]
+        has_active_q_dec = any(
+            isinstance(d, dict)
+            and d.get("status") == "ACTIVE"
+            and str(d.get("action_type") or "").upper() == "QUARANTINE_FILE"
+            and (
+                str(d.get("target") or "").strip().lower() == f"{clean_agent.lower()}|{norm_target_lower}"
+                or (
+                    "|" in str(d.get("target") or "")
+                    and str(d.get("target")).split("|", 1)[0].strip().lower() == clean_agent.lower()
+                    and str(d.get("target")).split("|", 1)[1].strip().lower() == norm_target_lower
+                )
+            )
+            for d in (STATE.get("tactical_decisions") or [])
+        )
+        is_existing_quarantined = (norm_target_lower in existing_q_files) or has_active_q_dec
+        path_ok, path_res = validate_safe_restore_path(
+            target_file,
+            allow_existing_quarantined=is_existing_quarantined,
+        )
         if not path_ok:
             log_event("WARNING", path_res)
             return path_res

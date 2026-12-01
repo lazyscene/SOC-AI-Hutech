@@ -74,13 +74,15 @@ function renderDashboardStreamAndVerdicts(data) {
 
     const blockedIps = (data.stats.blocked_ips && data.stats.blocked_ips.length > 0) ? data.stats.blocked_ips : [];
     const epActions = (data.stats.endpoint_actions && data.stats.endpoint_actions.length > 0) ? data.stats.endpoint_actions : [];
+    const grdBlocks = Number(data.stats.guardrail_blocks || 0);
     const stBlockedEl = document.getElementById('st-blocked');
-    if (blockedIps.length === 0 && epActions.length === 0) {
+    if (blockedIps.length === 0 && epActions.length === 0 && grdBlocks === 0) {
         stBlockedEl.textContent = 'Chưa có';
     } else {
         const items = [
             ...blockedIps.map(ip => `<span class="inline-flex items-center gap-1">${renderIcon('flame', 'w-3 h-3 text-rose-500')}<span>pfSense: ${escapeHtml(ip)}</span></span>`),
             ...epActions.map(a => `<span class="inline-flex items-center gap-1">${renderIcon('shield', 'w-3 h-3 text-amber-500')}<span>${escapeHtml(a)}</span></span>`),
+            ...(grdBlocks > 0 ? [`<span class="inline-flex items-center gap-1">${renderIcon('shield-alert', 'w-3 h-3 text-emerald-500')}<span>Safety Gate: đã chặn ${grdBlocks} lệnh</span></span>`] : []),
         ];
         stBlockedEl.innerHTML = items.join(' <span class="text-muted-foreground mx-1">|</span> ');
     }
@@ -95,6 +97,7 @@ function renderDashboardStreamAndVerdicts(data) {
             else if (s.type === 'CASE') tagColor = 'text-amber-700 dark:text-amber-300 font-semibold';
             else if (s.type === 'THOUGHT') tagColor = 'text-purple-700 dark:text-purple-400';
             else if (s.type === 'TOOL') tagColor = 'text-indigo-700 dark:text-indigo-400 font-semibold';
+            else if (s.type === 'SAFETY') tagColor = 'text-emerald-700 dark:text-emerald-400 font-bold';
             else if (s.type === 'VERDICT') tagColor = 'text-rose-700 dark:text-rose-400 font-bold';
             else if (s.type === 'ERROR') tagColor = 'text-red-600 dark:text-red-400 font-bold';
 

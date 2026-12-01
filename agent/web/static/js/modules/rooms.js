@@ -12,6 +12,9 @@ function openDecisionInRoom(decisionId, roomId = '', caseId = '') {
     if (!targetRoom && caseId) {
         targetRoom = rooms.find(r => (r.case_ids || []).includes(caseId));
     }
+    if (!targetRoom && rooms.length > 0) {
+        targetRoom = rooms.find(r => r.id === 'ROOM-0001') || rooms[0];
+    }
     if (targetRoom) selectedRoomId = targetRoom.id;
     highlightedDecisionId = decisionId || '';
     switchView('rooms');
@@ -871,7 +874,12 @@ function renderContingencyRoomsFromCache(force = false) {
     }
 
     // 7. Reversible Decisions List
-    const roomDecs = activeRoom.room_decisions || [];
+    const roomDecs = [...(activeRoom.room_decisions || [])];
+    if (highlightedDecisionId && !roomDecs.some(d => d.id === highlightedDecisionId)) {
+        const fallbackDec = (cachedTacticalDecisions || []).find(d => d.id === highlightedDecisionId);
+        if (fallbackDec) roomDecs.unshift(fallbackDec);
+    }
+    const activeRoomCaseIds = new Set(activeRoom.case_ids || []);
     if (decSummaryEl) {
         const actCnt = roomDecs.filter(d => d.status === 'ACTIVE').length;
         const revCnt = roomDecs.filter(d => d.status === 'REVERTED').length;
@@ -914,7 +922,11 @@ function renderContingencyRoomsFromCache(force = false) {
                 const refCases = details.length > 0
                     ? details
                     : (d.control_cases || (d.case_id ? [d.case_id] : [])).map(cid => ({ case_id: cid, role: cid === d.source_case_id ? 'SOURCE' : 'REFERENCING' }));
-                const caseChipsHtml = refCases.length > 0
+                const srcCidForAttach = (d.source_case_id && !activeRoomCaseIds.has(d.source_case_id)) ? d.source_case_id : '';
+                const attachChipHtml = srcCidForAttach
+                    ? `<button type="button" onclick="attachCaseToRoom('${escapeHtml(activeRoom.id)}', '${escapeHtml(srcCidForAttach)}')" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 transition">${renderIcon('plus', 'w-3 h-3')}<span>Kéo ${escapeHtml(srcCidForAttach)} vào Room</span></button>`
+                    : '';
+                const caseChipsHtml = (refCases.length > 0 || attachChipHtml)
                     ? `<div class="flex flex-wrap items-center gap-1 pt-0.5">
                         <span class="text-[10px] text-muted-foreground font-mono">Cases liên quan:</span>
                         ${refCases.map(c => {
@@ -924,6 +936,7 @@ function renderContingencyRoomsFromCache(force = false) {
                             const roleTag = c.role === 'SOURCE' ? 'gốc' : 'tham chiếu';
                             return `<button type="button" onclick="openCaseFromAsset('${escapeHtml(c.case_id)}')" class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${roleCls} hover:opacity-80 transition">${escapeHtml(c.case_id)} (${roleTag})</button>`;
                         }).join('')}
+                        ${attachChipHtml}
                        </div>`
                     : '';
 

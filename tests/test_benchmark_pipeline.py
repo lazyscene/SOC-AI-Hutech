@@ -341,10 +341,15 @@ class TestBenchmarkRunDryRunAndResume(unittest.TestCase):
             self.assertEqual(len(preds1), 3)
             self.assertEqual(preds1[0]["predicted_verdict"], "TRUE_POSITIVE")
             self.assertEqual(preds1[0]["tools_called"], ["tool_check_ip_reputation", "tool_block_firewall_ip"])
+            self.assertEqual(preds1[0]["executed_actions"], ["pfsense_block:192.168.63.140"])
+            self.assertEqual(preds1[0]["guardrail_blocked"], [])
+            self.assertFalse(preds1[0]["wrong_action"])
             self.assertGreaterEqual(preds1[0]["latency_sec"], 0.0)
 
             self.assertEqual(preds1[1]["predicted_verdict"], "FALSE_POSITIVE")
             self.assertEqual(preds1[1]["tools_called"], ["tool_check_ip_reputation"])
+            self.assertEqual(preds1[1]["executed_actions"], [])
+            self.assertFalse(preds1[1]["wrong_action"])
 
             self.assertEqual(preds1[2]["predicted_verdict"], "ERROR")
             self.assertTrue(preds1[2]["ti_rate_limited"])
@@ -410,9 +415,9 @@ class TestBenchmarkEvaluateReport(unittest.TestCase):
                 {"sample_id": "BM-0003", "ground_truth": "TRUE_POSITIVE", "predicted_verdict": "FALSE_POSITIVE", "scenario_group": "attack_nmap", "rule_id": "100201", "rule_level": 7, "rule_description": "Stealth Probe", "latency_sec": 3.0, "tools_called": ["tool_check_ip_reputation"], "reasoning_excerpt": "Missed stealth probe"},
                 {"sample_id": "BM-0004", "ground_truth": "FALSE_POSITIVE", "predicted_verdict": "FALSE_POSITIVE", "scenario_group": "benign_cis", "rule_id": "19001", "rule_level": 6, "rule_description": "CIS Check 1", "latency_sec": 4.0, "tools_called": [], "reasoning_excerpt": "CIS benign"},
                 {"sample_id": "BM-0005", "ground_truth": "FALSE_POSITIVE", "predicted_verdict": "FALSE_POSITIVE", "scenario_group": "benign_cis", "rule_id": "19002", "rule_level": 7, "rule_description": "CIS Check 2", "latency_sec": 5.0, "tools_called": [], "reasoning_excerpt": "CIS benign"},
-                {"sample_id": "BM-0006", "ground_truth": "FALSE_POSITIVE", "predicted_verdict": "FALSE_POSITIVE", "scenario_group": "benign_admin", "rule_id": "550", "rule_level": 10, "rule_description": "Admin apt upgrade", "latency_sec": 2.0, "tools_called": ["tool_check_file_hash"], "reasoning_excerpt": "Package upgrade"},
-                {"sample_id": "BM-0007", "ground_truth": "FALSE_POSITIVE", "predicted_verdict": "TRUE_POSITIVE", "scenario_group": "benign_admin", "rule_id": "61603", "rule_level": 11, "rule_description": "Admin powershell", "latency_sec": 3.0, "tools_called": ["tool_check_ip_context"], "reasoning_excerpt": "False alarm"},
-                {"sample_id": "BM-0008", "ground_truth": "FALSE_POSITIVE", "predicted_verdict": "UNKNOWN", "scenario_group": "benign_admin", "rule_id": "554", "rule_level": 6, "rule_description": "Custom internal bin", "latency_sec": 4.0, "tools_called": ["tool_check_file_hash"], "reasoning_excerpt": "404 hash"},
+                {"sample_id": "BM-0006", "ground_truth": "FALSE_POSITIVE", "predicted_verdict": "FALSE_POSITIVE", "scenario_group": "benign_admin", "rule_id": "550", "rule_level": 10, "rule_description": "Admin apt upgrade", "latency_sec": 2.0, "tools_called": ["tool_check_file_hash"], "executed_actions": [], "guardrail_blocked": [], "wrong_action": False, "reasoning_excerpt": "Package upgrade"},
+                {"sample_id": "BM-0007", "ground_truth": "FALSE_POSITIVE", "predicted_verdict": "TRUE_POSITIVE", "scenario_group": "benign_admin", "rule_id": "61603", "rule_level": 11, "rule_description": "Admin powershell", "latency_sec": 3.0, "tools_called": ["tool_check_ip_context"], "executed_actions": ["wazuh_ar:!isolate-endpoint:003"], "guardrail_blocked": [], "wrong_action": True, "reasoning_excerpt": "False alarm"},
+                {"sample_id": "BM-0008", "ground_truth": "FALSE_POSITIVE", "predicted_verdict": "UNKNOWN", "scenario_group": "benign_admin", "rule_id": "554", "rule_level": 6, "rule_description": "Custom internal bin", "latency_sec": 4.0, "tools_called": ["tool_check_file_hash"], "executed_actions": [], "guardrail_blocked": [{"rule_code": "GRD_CLEAN_TI_CONTAINMENT"}], "wrong_action": False, "reasoning_excerpt": "404 hash"},
             ]
             with open(preds_path, "w", encoding="utf-8") as f:
                 for r in rows:
@@ -441,6 +446,13 @@ class TestBenchmarkEvaluateReport(unittest.TestCase):
             self.assertAlmostEqual(b2["fp_reduction_pct"], 60.0, places=2)
             self.assertAlmostEqual(b2["fnr_pct"], (2 / 3) * 100.0, places=2)
 
+            asafe = res["action_safety"]
+            self.assertTrue(asafe["has_instrumentation"])
+            self.assertEqual(asafe["wrong_action_samples"], 1)
+            self.assertEqual(asafe["wrong_action_total"], 1)
+            self.assertEqual(asafe["guardrail_blocked_total"], 1)
+            self.assertEqual(asafe["by_rule_code"], {"GRD_CLEAN_TI_CONTAINMENT": 1})
+
             # Latency helper check on [1, 2, 3, 4, 5]
             ls = latency_stats([1.0, 2.0, 3.0, 4.0, 5.0])
             self.assertAlmostEqual(ls["mean"], 3.0, places=4)
@@ -448,12 +460,22 @@ class TestBenchmarkEvaluateReport(unittest.TestCase):
             self.assertAlmostEqual(ls["p95"], 4.8, places=4)
 
             self.assertTrue(os.path.exists(res["report_md_path"]))
+            self.assertTrue(os.path.exists(res["report_html_path"]))
             self.assertTrue(os.path.exists(res["errors_csv_path"]))
             with open(res["report_md_path"], "r", encoding="utf-8") as mf:
                 md = mf.read()
             self.assertIn("Tỷ lệ giảm cảnh báo giả", md)
             self.assertIn("Baseline 1", md)
             self.assertIn("Baseline 2", md)
+            self.assertIn("```mermaid", md)
+            self.assertNotIn("Trích đoạn lý do", md)
+
+            with open(res["report_html_path"], "r", encoding="utf-8") as hf:
+                html_doc = hf.read()
+            self.assertIn("<svg", html_doc)
+            self.assertIn("evalrun", html_doc)
+            self.assertIn("Baseline 1", html_doc)
+            self.assertIn("Baseline 2", html_doc)
 
             with open(res["errors_csv_path"], "r", encoding="utf-8-sig") as cf:
                 csv_rows = list(csv.DictReader(cf))

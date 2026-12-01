@@ -1265,8 +1265,15 @@ def _get_decisions_for_room_locked(
     all_assets: Optional[List[Dict[str, Any]]] = None,
     nat_map: Optional[Dict[str, List[str]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Lấy tất cả Decision / Active Control thuộc Room theo room_id, case_id, control_cases đa Case, hoặc target overlap / Orphan."""
+    """Lấy tất cả Decision / Active Control thuộc Room theo room_id, case_id, control_cases đa Case, hoặc target overlap / Orphan / Unattached trong Room chính."""
     room_id = str(room.get("id") or "")
+    rooms_list = [r for r in STATE.get("contingency_rooms", []) if isinstance(r, dict) and r.get("id")]
+    primary_room_id = (
+        "ROOM-0001"
+        if any(str(r.get("id")) == "ROOM-0001" for r in rooms_list)
+        else (str(rooms_list[0]["id"]) if rooms_list else "")
+    )
+    all_room_case_map = _get_all_room_case_map_locked()
     r_case_set = {str(cid) for cid in (room.get("case_ids") or []) if str(cid).strip()}
     room_agents = {str(c.get("agent_id") or "").strip() for c in room_cases if str(c.get("agent_id") or "").strip()}
     room_ips: Set[str] = set()
@@ -1301,8 +1308,15 @@ def _get_decisions_for_room_locked(
         if cids_on_dec.intersection(r_case_set):
             result.append(d)
             continue
+        if (
+            room_id == primary_room_id
+            and not str(d.get("room_id") or "").strip()
+            and not any(all_room_case_map.get(cid) and all_room_case_map[cid] != room_id for cid in cids_on_dec)
+        ):
+            result.append(d)
+            continue
         if d.get("status") == "ACTIVE":
-            if d.get("is_orphan") and room_id == "ROOM-0001":
+            if d.get("is_orphan") and room_id == primary_room_id:
                 result.append(d)
                 continue
             act = str(d.get("action_type") or "").upper()

@@ -1,10 +1,54 @@
-# Changelog (so với commit `b95b460`)
+# Changelog (so với commit `078f1df`)
+
+- **Branch:** `scene`
+- **Commit trước:** `078f1df` — `chore(benchmark): add pilot_v0 benchmark results, scenario guide, gitignore rules and update change.md`
+- **Mục tiêu trọng tâm (Guardrails Architecture):** Xây dựng và chuẩn hóa kiến trúc **Safety Policy Gate (AI Guardrails)** 2 tầng cho tác tử SOC tự động (`llm_auto`), tách bạch rõ giữa **AI Policy Gate** (chặn hành vi tự động nguy hiểm của LLM) và **Infrastructure Guardrail + Human Confirmation Gate** (kiểm soát an toàn hạ tầng khi Commander thao tác trực tiếp), đồng thời bổ sung audit trail trên Web GUI và bộ chỉ số đánh giá *Wrong Response Actions & Guardrail Blocks* vào Benchmark.
+
+---
+
+### 1. Kiến trúc Safety Policy Gate (AI Guardrails) 2 tầng (`agent/core/`)
+
+- `agent/core/safety_gate.py`: Module Guardrails tập trung với **9 mã chính sách chặn (`GRD_*`)**:
+  - Bảo vệ tài sản & phạm vi mục tiêu: `GRD_UNKNOWN_TOOL`, `GRD_PROTECTED_OR_VICTIM_IP`, `GRD_PROTECTED_AGENT`.
+  - Kiểm soát quyền hạn tự động của LLM: `GRD_FORBIDDEN_AUTONOMOUS_RESTORE`, `GRD_CLEAN_TI_CONTAINMENT` (khóa cô lập máy/tệp nếu chưa có dấu hiệu Threat Intel độc hại hoặc bypass điều kiện TI).
+  - Bảo vệ đường dẫn & tính toàn vẹn tham số: `GRD_PATH_TRAVERSAL_OR_INJECTION`, `GRD_PROTECTED_OS_PATH`, `GRD_STATE_MISMATCH`.
+  - Giới hạn bán kính tác động tự động (Blast-Radius Rate Limiting): `GRD_BLAST_RADIUS_RATE_LIMIT` (cấu hình qua `SOC_MAX_AUTO_BLOCKS_PER_WINDOW`, `SOC_MAX_AUTO_CONTAINMENTS_PER_WINDOW`), kèm `should_allow_auto_phase1(...)`, `evaluate_llm_action_safety(...)`, `record_guardrail_event(...)`, `reset_safety_rate_limits()`.
+  - Tách riêng hàm `validate_safe_restore_path(..., allow_existing_quarantined=...)` để phân biệt ranh giới giữa lệnh cách ly mới của Agent với lệnh khôi phục (`!restore-file`) đã có xác nhận từ Commander.
+- `agent/tools/wazuh_tools.py`:
+  - Ủy quyền `validate_target_agent` và `validate_quarantine_path` sang `core.safety_gate`.
+  - Gỡ `restore_file` khỏi `WAZUH_ENDPOINT_SCHEMA` và chặn cứng khi `caller == "llm_auto"`, chỉ cho phép khôi phục qua Human Confirmation Gate với kiểm tra `allow_existing_quarantined` và giữ nguyên trạng thái `quarantined_files` sạch khi chạy `release_isolation` / `keep_isolated`.
+- `agent/core/controller.py`:
+  - Gắn `should_allow_auto_phase1(...)` trước nhánh Phase 1 fast containment, bọc `evaluate_llm_action_safety(...)` quanh mọi tool call từ `llm_auto`, bổ sung IP/rate-limit guardrail cho nhánh deterministic WAN SOAR fallback và gán `caller="system"` cho Phase 2 deterministic.
+
+### 2. Audit Guardrail trên Web GUI & Hoàn thiện luồng Human-in-the-Loop (`agent/web/`, `agent/core/contingency_room.py`)
+
+- `agent/web/state.py`, `agent/web/routes.py`, `agent/web/static/js/modules/dashboard.js`:
+  - Theo dõi và lưu trữ `STATE["stats"]["guardrail_blocks"]` cùng nhật ký `STATE["guardrail_events"]`.
+  - Bổ sung endpoint `GET /api/guardrails` (và đồng bộ qua `/api/state`), hiển thị bộ đếm `#st-blocked` (Lucide `shield-alert`) và nhãn `[SAFETY]` nổi bật trên Live Stream.
+- `agent/core/contingency_room.py` & `agent/web/static/js/modules/rooms.js`:
+  - Hoàn thiện luồng Human Gate từ Asset → Contingency Room: các Decision chưa gắn Room (`room_id=""`, không orphan) tự động hiển thị trong Room mặc định (`ROOM-0001`), kèm fallback `openDecisionInRoom` và nút `+ Kéo CASE-xxxx vào Room` để Commander duyệt/khôi phục (`restore_file`) trực tiếp mà không gặp tab Decision trống hay bị nhầm với rule chặn cách ly mới.
+
+### 3. Benchmark Action Safety Telemetry & Báo cáo trực quan (`benchmark/`)
+
+- `benchmark/run_benchmark.py`: Ghi nhận thêm `executed_actions`, `guardrail_blocked`, `wrong_action` trên từng mẫu chạy thử nghiệm.
+- `benchmark/evaluate_report.py`:
+  - Bổ sung nhóm chỉ số **#4 Action Safety (`Wrong Actions & Safety Gate Blocks`)** phục vụ so sánh trực tiếp số hành động phản ứng sai của AI Agent dưới cơ chế Guardrails.
+  - Chuẩn hóa lại báo cáo `benchmark/results/report_pilot_v0.md` kèm tóm tắt điều hành, bảng phân tích lỗi và **4 biểu đồ Mermaid**, đồng thời xuất báo cáo độc lập `benchmark/results/report_pilot_v0.html` (4 biểu đồ SVG, hỗ trợ `@media print`).
+
+### 4. Kiểm thử (`tests/`)
+
+- `tests/test_safety_gate.py`: Bộ kiểm thử chuyên biệt cho Guardrails (chặn IP/Agent lõi, path traversal, khóa `llm_auto` restore, TI containment gate, rate limit, API `/api/guardrails`, surfacing Decision vào `ROOM-0001` và luồng Commander `restore_file`).
+- Cập nhật `tests/test_benchmark_pipeline.py` và `tests/test_fim_and_ti_pipeline.py`: **50/50 unit tests OK** (`unittest`), `node --check` trên `dashboard.js` / `rooms.js` / `assets.js` OK.
+
+---
+
+# Changelog các phiên bản trước
+
+## Changelog (so với commit `b95b460`)
 
 - **Branch:** `scene`
 - **Commit trước:** `b95b460` — `feat(wazuh,web): add Windows AR suite, client-settings, restore-file & Web GUI integration`
 - **Mục tiêu:** Chạy thử lượt Pilot Benchmark (`pilot_v0`, 31 mẫu đại diện từ log thực tế) trên `qwen3.5:4b`, lưu tài liệu kịch bản thu mẫu và cấu hình `.gitignore` loại trừ raw dump `alerts*.json` dung lượng lớn.
-
----
 
 - **Kết quả Pilot Benchmark (`pilot_v0` — 31 mẫu: 18 FP + 13 TP, Dry-Run `qwen3.5:4b`):**
   - `benchmark/data/pilot_v0.jsonl`, `benchmark/results/predictions_pilot_v0.jsonl`, `benchmark/results/report_pilot_v0.md`, `benchmark/results/errors_pilot_v0.csv`.
@@ -13,8 +57,6 @@
 - **`.gitignore`:** Bỏ qua các file raw log dump (`benchmark/data/alerts*.json*`) và cache runtime (`benchmark/data/ti_cache_benchmark.json`).
 
 ---
-
-# Changelog các phiên bản trước
 
 ## Changelog (so với commit `e23cfde`)
 

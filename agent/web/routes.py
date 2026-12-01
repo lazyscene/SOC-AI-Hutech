@@ -51,8 +51,18 @@ def get_state():
         "contingency_rooms": rooms_overview["rooms"],
         "tactical_decisions": rooms_overview["decisions"],
         "control_audit_logs": list(STATE.get("control_audit_logs", []))[:100],
+        "guardrail_events": list(STATE.get("guardrail_events", []))[:100],
         "reasoning_stream": list(STATE["reasoning_stream"]),
         "decisions": list(STATE["decisions"])
+    }
+
+
+@router.get("/api/guardrails")
+def get_guardrails(limit: int = 100):
+    safe_limit = max(1, min(200, int(limit or 100)))
+    return {
+        "guardrail_blocks": int(STATE.get("stats", {}).get("guardrail_blocks", 0) or 0),
+        "events": list(STATE.get("guardrail_events", []))[:safe_limit],
     }
 
 @router.get("/api/cases")
@@ -316,7 +326,9 @@ def clear_blocklist():
     success, msg = clear_all_pfsense_blocks()
     with _CASE_LOCK:
         STATE["stats"]["endpoint_actions"] = []
+        STATE["stats"]["guardrail_blocks"] = 0
         STATE["endpoint_containment"] = {}
+        STATE["guardrail_events"] = []
         reconcile_active_controls_locked()
         save_persistent_state()
     return {"success": success, "message": msg}

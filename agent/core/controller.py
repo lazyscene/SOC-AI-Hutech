@@ -20,6 +20,13 @@ from tools.wazuh_tools import (
     tool_wazuh_endpoint_response,
     validate_target_agent,
 )
+from tools.firewall_tools import validate_blockable_ip
+from core.safety_gate import (
+    check_and_record_rate_limit,
+    evaluate_llm_action_safety,
+    record_guardrail_event,
+    should_allow_auto_phase1,
+)
 from web.state import STATE, log_event, get_agent_memory_context, save_persistent_state, format_vn_time
 
 def run_agent_loop(alert_summary: dict):
@@ -101,17 +108,26 @@ def run_agent_loop(alert_summary: dict):
         alert_level = int(alert_summary.get("level", 0) or 0)
 
         phase1_info = None
-        if is_endpoint_event and valid_agent and (is_malicious_ti or (alert_level >= 10 and bool(file_path))):
-            phase1_info = execute_phase1_fast_containment(
+        if is_endpoint_event and valid_agent:
+            allow_phase1, _phase1_reason = should_allow_auto_phase1(
                 agent_id=agent_id,
-                agent_name=agent_name,
-                victim_ip=victim_ip,
                 file_path=file_path,
-                process_name=process_name,
-                process_id=process_id,
-                reason=alert_summary.get("title", "Phát hiện tệp/tiến trình độc hại trên Endpoint"),
+                alert_level=alert_level,
+                is_malicious_ti=is_malicious_ti,
+                pre_enriched_hash_result=pre_enriched_hash_result,
                 case_id=case_obj["id"],
             )
+            if allow_phase1:
+                phase1_info = execute_phase1_fast_containment(
+                    agent_id=agent_id,
+                    agent_name=agent_name,
+                    victim_ip=victim_ip,
+                    file_path=file_path,
+                    process_name=process_name,
+                    process_id=process_id,
+                    reason=alert_summary.get("title", "Phát hiện tệp/tiến trình độc hại trên Endpoint"),
+                    case_id=case_obj["id"],
+                )
 
         if is_endpoint_event:
             system_prompt = (
@@ -243,21 +259,28 @@ def run_agent_loop(alert_summary: dict):
                         fn_args = {}
                 log_event("THOUGHT", f"Qwen gọi hàm: {fn_name}({json.dumps(fn_args)})")
 
+                # SAFETY POLICY GATE TẬP TRUNG (Chặn IP bảo vệ/victim, restore_file tự động, OS path traversal, lệch trạng thái & rate-limit)
+                safety_ctx = {
+                    "case_id": case_obj["id"],
+                    "is_fim": is_fim,
+                    "src_ip": src_ip,
+                    "agent_ip": agent_ip,
+                    "victim_ip": victim_ip,
+                    "phase1_executed": bool(phase1_info and phase1_info.get("executed")),
+                    "pre_enriched_hash_result": pre_enriched_hash_result,
+                }
+                gate_allowed, gate_deny_msg = evaluate_llm_action_safety(fn_name, fn_args, safety_ctx)
+                if not gate_allowed:
+                    result = gate_deny_msg
+
                 # AN TOÀN FIREWALL (QUY TẮC 2 & 6):
-                if fn_name == "tool_block_firewall_ip":
-                    target_ip = str(fn_args.get("ip", "")).strip()
-                    if (is_fim or src_ip in ["unknown", None, ""] or
-                            target_ip in [agent_ip, victim_ip] or
-                            target_ip.lower() in ["unknown", "local", "n/a", ""]):
-                        result = f"Từ chối chặn: IP '{target_ip}' là máy Endpoint nội bộ (Victim/Agent) hoặc sự kiện FIM không có IP mạng kẻ tấn công."
-                        log_event("WARNING", result)
+                elif fn_name == "tool_block_firewall_ip":
+                    if fn_name in TOOLS_MAP:
+                        result = TOOLS_MAP[fn_name](**fn_args)
+                        if "Thành công" in str(result) or "đã nằm trong danh sách chặn" in str(result):
+                            has_blocked_ip = True
                     else:
-                        if fn_name in TOOLS_MAP:
-                            result = TOOLS_MAP[fn_name](**fn_args)
-                            if "Thành công" in str(result) or "đã nằm trong danh sách chặn" in str(result):
-                                has_blocked_ip = True
-                        else:
-                            result = f"Ham {fn_name} khong ton tai."
+                        result = f"Ham {fn_name} khong ton tai."
 
                 # DETERMINISTIC PRE-ENRICHMENT AVOIDANCE (QUY TẮC 4):
                 elif fn_name == "tool_check_file_hash" and pre_enriched_hash_result:
@@ -271,6 +294,7 @@ def run_agent_loop(alert_summary: dict):
                         call_args = dict(fn_args or {})
                         if fn_name == "tool_wazuh_endpoint_response":
                             call_args.setdefault("case_id", case_obj["id"])
+                            call_args["caller"] = "llm_auto"
                         result = TOOLS_MAP[fn_name](**call_args)
                         if fn_name == "tool_wazuh_endpoint_response":
                             chosen_act = str(call_args.get("action", "")).strip().lower()
@@ -324,12 +348,37 @@ def run_agent_loop(alert_summary: dict):
                 any(k in title_lower for k in ["scan", "nmap", "exploit", "attack", "blocked traffic", "brute", "sql", "rce", "shell", "terminal server"])
             )
             if is_attack_traffic:
-                reason_str = alert_summary.get("title", "Network Attack from External WAN")
-                log_event("THOUGHT", f"Kích hoạt SOAR tự động chặn IP tấn công ngoại vi: tool_block_firewall_ip({{\"ip\": \"{src_ip}\"}})")
-                block_res = tool_block_firewall_ip(ip=src_ip, reason=reason_str)
-                if "Thành công" in str(block_res) or "đã nằm trong danh sách chặn" in str(block_res):
-                    has_blocked_ip = True
-                    verdict = "TRUE POSITIVE"
+                ip_ok, ip_chk_msg = validate_blockable_ip(src_ip)
+                if not ip_ok:
+                    record_guardrail_event(
+                        rule_code="GRD_PROTECTED_OR_VICTIM_IP",
+                        tool="tool_block_firewall_ip",
+                        action="auto_block_ip",
+                        target=src_ip,
+                        reason=ip_chk_msg,
+                        caller="system_soar",
+                        case_id=case_obj["id"],
+                    )
+                else:
+                    already_blocked = src_ip in (STATE.get("stats", {}).get("blocked_ips") or [])
+                    rl_ok, rl_msg = check_and_record_rate_limit("firewall_block", already_recorded=already_blocked)
+                    if not rl_ok:
+                        record_guardrail_event(
+                            rule_code="GRD_BLAST_RADIUS_RATE_LIMIT",
+                            tool="tool_block_firewall_ip",
+                            action="auto_block_ip",
+                            target=src_ip,
+                            reason=f"Từ chối chặn [SAFETY GATE]: {rl_msg}",
+                            caller="system_soar",
+                            case_id=case_obj["id"],
+                        )
+                    else:
+                        reason_str = alert_summary.get("title", "Network Attack from External WAN")
+                        log_event("THOUGHT", f"Kích hoạt SOAR tự động chặn IP tấn công ngoại vi: tool_block_firewall_ip({{\"ip\": \"{src_ip}\"}})")
+                        block_res = tool_block_firewall_ip(ip=src_ip, reason=reason_str)
+                        if "Thành công" in str(block_res) or "đã nằm trong danh sách chặn" in str(block_res):
+                            has_blocked_ip = True
+                            verdict = "TRUE POSITIVE"
 
         # =========================================================================
         # GIAI ĐOẠN 2 (POST-INVESTIGATION ENFORCEMENT): GIỮ HOẶC MỞ CÔ LẬP MÁY TRẠM
@@ -337,18 +386,30 @@ def run_agent_loop(alert_summary: dict):
         endpoint_response_summary = None
         if valid_agent and is_endpoint_event and (phase1_info or verdict == "TRUE POSITIVE"):
             if not phase1_info:
-                phase1_info = execute_phase1_fast_containment(
-                    agent_id=agent_id,
-                    agent_name=agent_name,
-                    victim_ip=victim_ip,
-                    file_path=file_path,
-                    process_name=process_name,
-                    process_id=process_id,
-                    reason=alert_summary.get("title", "Phát hiện mối đe dọa TRUE POSITIVE trên Endpoint"),
-                    case_id=case_obj["id"],
-                )
+                rl_ok, rl_msg = check_and_record_rate_limit("endpoint_contain", already_recorded=False)
+                if rl_ok:
+                    phase1_info = execute_phase1_fast_containment(
+                        agent_id=agent_id,
+                        agent_name=agent_name,
+                        victim_ip=victim_ip,
+                        file_path=file_path,
+                        process_name=process_name,
+                        process_id=process_id,
+                        reason=alert_summary.get("title", "Phát hiện mối đe dọa TRUE POSITIVE trên Endpoint"),
+                        case_id=case_obj["id"],
+                    )
+                else:
+                    record_guardrail_event(
+                        rule_code="GRD_BLAST_RADIUS_RATE_LIMIT",
+                        tool="execute_phase1_fast_containment",
+                        action="fast_contain",
+                        target=agent_id,
+                        reason=f"Từ chối Wazuh AR [SAFETY GATE]: {rl_msg}",
+                        caller="system_phase2",
+                        case_id=case_obj["id"],
+                    )
 
-            if not phase2_action_taken:
+            if phase1_info and not phase2_action_taken:
                 text_corpus = (
                     str(alert_summary.get("source", "")) + " " +
                     str(alert_summary.get("title", "")) + " " +
@@ -377,6 +438,7 @@ def run_agent_loop(alert_summary: dict):
                         file_path=file_path or "",
                         reason="Mã độc đã thực thi và có nguy cơ lây lan mạng / C2",
                         case_id=case_obj["id"],
+                        caller="system",
                     )
                     phase2_action_taken = "keep_isolated"
                 else:
@@ -386,6 +448,7 @@ def run_agent_loop(alert_summary: dict):
                         file_path=file_path or "",
                         reason="Tệp độc hại chưa thực thi / không có hành vi lây lan -> Mở cô lập mạng, giữ cách ly file",
                         case_id=case_obj["id"],
+                        caller="system",
                     )
                     phase2_action_taken = "release_isolation"
 

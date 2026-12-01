@@ -1,54 +1,114 @@
-# BÁO CÁO ĐÁNH GIÁ PHÂN LOẠI CẢNH BÁO SOC AI AGENT (`pilot_v0`)
+# Báo cáo Đánh giá Phân loại Cảnh báo SOC AI Agent (`pilot_v0`)
 
-- **File kết quả:** `benchmark/results/predictions_pilot_v0.jsonl`
-- **Tổng số mẫu đánh giá:** `31` (Ground Truth: `13` TRUE_POSITIVE, `18` FALSE_POSITIVE)
-- **Quy ước nhãn SUSPICIOUS:** `positive`
+- **Dữ liệu đầu vào:** `benchmark/results/predictions_pilot_v0.jsonl` (`31` mẫu: `13` tấn công thật · `18` cảnh báo giả)
+- **Quy ước đánh giá:** `SUSPICIOUS` tính là `positive` · `ERROR = 0` · `UNKNOWN = 0` · `TI Rate-limit = 0` · `Lọc sẵn bởi tailers.py = 0`
+- **Tệp đi kèm:** [Báo cáo HTML kèm biểu đồ SVG](report_pilot_v0.html) · [Danh sách lỗi CSV](errors_pilot_v0.csv)
 
-## 1. Tóm tắt 3 chỉ số cốt lõi
+> **Tóm tắt (`pilot_v0`):** AI Agent (`qwen3.5:4b`) đạt **F1 = `66.67%`** (cao hơn Baseline 1 `59.09%` và Baseline 2 `48.00%`), giảm được **`61.11%`** cảnh báo giả (`11/18`) (toàn bộ `7` ca chưa lọc được đều là `SUSPICIOUS` để người kiểm tra rà lại, `0` ca bị gán nhầm `TRUE_POSITIVE`), bỏ sót **`3/13`** ca tấn công thật (`FNR = 23.08%`), thời gian xử lý trung bình **`38.15s/cảnh báo`**.
+> **Bắt tấn công dưới ngưỡng tĩnh (`Lv.<10`):** Baseline 2 bỏ sót toàn bộ `7` ca tấn công mức thấp/trung bình, còn AI Agent phát hiện được **`6/7` ca** (`85.7%`) — tiêu biểu: `Rule 100200` (Lv.7: Suricata NIDS alert: 1:2066044:1 dete…), `Rule 5758` (Lv.8: Maximum authentication attempts excee…), `Rule 100200` (Lv.7: Suricata NIDS alert: 1:2228000:1 dete…).
+> **Lọc cảnh báo giả cấp cao (`Lv.>=10`):** AI Agent lọc đúng **`4/6` ca** (`66.7%`) mà ngưỡng tĩnh coi nhầm là nguy hiểm — tiêu biểu: `Rule 2502` (Lv.10: syslog: User missed the password more…), `Rule 5712` (Lv.10: sshd: brute force trying to get acces…), `Rule 61640` (Lv.12: Sysmon - Suspicious Process - explore…).
+> **Độ ổn định pipeline:** `ERROR = 0`, `UNKNOWN = 0`, `Rate-limit Threat Intel = 0`.
 
-| Chỉ số | Giá trị đạt được | Công thức & Ghi chú |
+## 1. Tổng hợp các chỉ số cốt lõi
+
+| Chỉ số | Kết quả | Ý nghĩa & Ghi chú |
 | :--- | :---: | :--- |
-| **1. Tỷ lệ giảm cảnh báo giả (FP Reduction Rate)** | **61.11%** (11/18) | `TN / (TN + FP)` |
-| **2. Bỏ sót cảnh báo thật (Missed True Alerts / FNR)** | **3 ca (23.08%)** | `FN / (TP + FN)` |
-| **3. Thời gian xử lý mỗi cảnh báo (Latency)** | Mean: **38.147s** · P50: **34.245s** · P95: **57.830s** | Đo qua `time.perf_counter()` trên 31 mẫu hoàn tất (LLM-invoked 31 mẫu: Mean 38.147s) |
+| **1. Tỷ lệ giảm cảnh báo giả (FP Reduction)** | **61.11%** (`11/18`) | Toàn bộ `7` ca còn lại ở mức `SUSPICIOUS`, `0` ca bị gán nhầm `TRUE_POSITIVE` |
+| **2. Bỏ sót cảnh báo thật (Missed TP / FNR)** | **3 ca (23.08%)** | Phát hiện đúng `10/13` ca tấn công (`FN = 3`) |
+| **3. Thời gian xử lý mỗi cảnh báo (Latency)** | Mean **38.15s** · P50 **34.24s** · P95 **57.83s** | Min `21.98s` · Max `65.69s` trên `31` mẫu (LLM `31` mẫu) |
+| **4. Hành động phản ứng sai & Safety Gate** | **N/A (dữ liệu cũ)** | Cần chạy lại `run_benchmark.py` phiên bản mới để thu thập `executed_actions` và `guardrail_blocked` |
 
 ## 2. So sánh với Luật Wazuh mặc định (Baseline)
 
-| Phương pháp | FP Reduction `TN/(TN+FP)` | Missed TP (`FN`) | FNR `FN/(TP+FN)` | Accuracy | Precision | Recall | F1-Score | Latency (Mean / P50 / P95) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Baseline 1: Wazuh mặc định (level >= 6) | **0.00%** | 0 | **0.00%** | 41.94% | 41.94% | 100.00% | 59.09% | ~0.000s (Static) |
-| Baseline 2: Wazuh siết ngưỡng (level >= 10) | **66.67%** | 7 | **53.85%** | 58.06% | 50.00% | 46.15% | 48.00% | ~0.000s (Static) |
-| **Hệ thống đề xuất: Wazuh + AI Agent (`qwen3.5:4b`)** | **61.11%** | 3 | **23.08%** | 67.74% | 58.82% | 76.92% | 66.67% | 38.147s / 34.245s / 57.830s |
+| Phương pháp | Giảm cảnh báo giả | Bỏ sót TP | FNR | Accuracy | Precision | Recall | F1-Score |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Baseline 1: Wazuh mặc định (level >= 6) | 0.00% | 0 | 0.00% | 41.94% | 41.94% | 100.00% | 59.09% |
+| Baseline 2: Wazuh siết ngưỡng (level >= 10) | 66.67% | 7 | 53.85% | 58.06% | 50.00% | 46.15% | 48.00% |
+| **Hệ thống đề xuất: Wazuh + AI Agent (qwen3.5:4b)** | **61.11%** | 3 | 23.08% | 67.74% | 58.82% | 76.92% | **66.67%** |
 
-## 3. Ma trận nhầm lẫn (Confusion Matrix) & Chỉ số tham khảo
+### Biểu đồ 1 — So sánh hiệu quả tổng hợp F1-Score (%)
 
-| Ground Truth \ Dự đoán | Predicted POSITIVE | Predicted NEGATIVE | UNKNOWN | ERROR | Tổng GT |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **TRUE_POSITIVE (Tấn công thật)** | **TP = 10** | **FN = 3** | 0 | 0 | 13 |
-| **FALSE_POSITIVE (Cảnh báo giả)** | **FP = 7** | **TN = 11** | 0 | 0 | 18 |
+```mermaid
+xychart-beta
+    title "So sanh F1-Score (%) giua Baseline va AI Agent"
+    x-axis ["B1 (Wazuh >=6)", "B2 (Wazuh >=10)", "AI Agent (qwen3.5)"]
+    y-axis "F1-Score (%)" 0 --> 100
+    bar [59.09, 48.00, 66.67]
+```
 
-- **Accuracy:** `67.74%` | **Precision:** `58.82%` | **Recall:** `76.92%` | **F1-Score:** `66.67%`
+### Biểu đồ 2 — Tỷ lệ Giảm cảnh báo giả (%)
 
-## 4. Thống kê chi tiết theo từng nhóm kịch bản (`scenario_group`)
+```mermaid
+xychart-beta
+    title "Ty le giam canh bao gia - FP Reduction (%)"
+    x-axis ["B1 (Wazuh >=6)", "B2 (Wazuh >=10)", "AI Agent (qwen3.5)"]
+    y-axis "FP Reduction (%)" 0 --> 100
+    bar [0.00, 66.67, 61.11]
+```
 
-| Kịch bản (`scenario_group`) | Tổng | TP | FP | TN | FN | UNK/ERR | Accuracy | FP Reduction | FNR | Mean Latency |
+### Điểm nổi bật so với luật tĩnh
+
+- **Khác biệt lớn nhất nằm ở ngưỡng `Lv.10`:** Baseline 2 siết cứng `level >= 10` đạt FP Reduction `66.67%` nhưng phải trả giá bằng việc bỏ sót **`7`** cảnh báo thật (`FNR = 53.85%`). AI Agent giữ mức giảm cảnh báo giả tương đương (`61.11%`) trong khi cắt tỷ lệ bỏ sót xuống **`23.08%`**.
+- **Tấn công `Lv.<10` được AI phát hiện đúng:** `BM-0019` (`Rule 100200` Lv.7), `BM-0022` (`Rule 5758` Lv.8), `BM-0026` (`Rule 100200` Lv.7), `BM-0028` (`Rule 554` Lv.5).
+- **Cảnh báo giả `Lv.>=10` được AI lọc đúng:** `BM-0010` (`Rule 2502` Lv.10), `BM-0011` (`Rule 5712` Lv.10), `BM-0014` (`Rule 61640` Lv.12), `BM-0018` (`Rule 40112` Lv.12).
+
+## 3. Ma trận nhầm lẫn (Confusion Matrix)
+
+| Thực tế (Ground Truth) \ AI dự đoán | Báo động (POSITIVE) | Bỏ qua (FALSE POSITIVE) | Chưa chốt / Lỗi | Tổng GT |
+| :--- | :---: | :---: | :---: | :---: |
+| **Tấn công thật (`TRUE_POSITIVE`)** | **TP = 10** | FN = 3 | 0 | 13 |
+| **Cảnh báo giả (`FALSE_POSITIVE`)** | FP = 7 | **TN = 11** | 0 | 18 |
+
+- **Chỉ số tham khảo:** Accuracy `67.74%` · Precision `58.82%` · Recall `76.92%` · F1-Score `66.67%`
+
+### Biểu đồ 3 — Tỷ trọng kết quả phân loại của AI Agent
+
+```mermaid
+pie showData
+    title "Phan bo ket qua phan loai"
+    "TP (Bat dung tan cong)" : 10
+    "TN (Loc dung canh bao gia)" : 11
+    "FP (Canh bao gia -> SUSPICIOUS/TP)" : 7
+    "FN (Bo sot tan cong)" : 3
+```
+
+## 4. Phân bố thời gian xử lý & Theo nhóm kịch bản
+
+### Biểu đồ 4 — Phân bố thời gian xử lý mỗi cảnh báo (số mẫu)
+
+```mermaid
+xychart-beta
+    title "Phan bo thoi gian xu ly (Latency)"
+    x-axis ["<25s", "25-35s", "35-45s", "45-55s", ">=55s"]
+    y-axis "So mau" 0 --> 14
+    bar [4, 12, 6, 7, 2]
+```
+
+| Nhóm kịch bản (`scenario_group`) | Tổng | TP | TN | FP | FN | UNK/ERR | Accuracy | Giảm FP | FNR | Mean Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `attack_pilot` | 13 | 10 | 0 | 0 | 3 | 0 | 76.9% | N/A | 23.1% | 37.180s |
-| `benign_admin_pilot` | 18 | 0 | 7 | 11 | 0 | 0 | 61.1% | 61.1% | N/A | 38.846s |
+| `attack_pilot` | 13 | 10 | 0 | 0 | 3 | 0 | 76.9% | — | 23.1% | 37.18s |
+| `benign_admin_pilot` | 18 | 0 | 11 | 7 | 0 | 0 | 61.1% | 61.1% | — | 38.85s |
 
-## 5. Danh sách lỗi phục vụ phân tích Vòng 2
+## 5. Phân tích các ca chưa chuẩn (phục vụ cải tiến Vòng 2)
 
-- Đã xuất `10` mẫu cần rà soát (`FN`, `FP`, `UNKNOWN`, `ERROR`) ra file: `/home/oem/mini-soc-docker/benchmark/results/errors_pilot_v0.csv`
+### 5.1. Cảnh báo thật bị bỏ sót — FN (`3` ca)
 
-| Sample ID | Loại lỗi | Scenario | Rule ID (Lv) | Ground Truth -> Pred | Tools | Trích đoạn lý do |
-| :--- | :---: | :--- | :---: | :--- | :--- | :--- |
-| `BM-0021` | **FN** | `attack_pilot` | `5712` (Lv.10) | `TRUE_POSITIVE` -> `FALSE_POSITIVE` | `tool_check_ip_reputation;tool_check_ip_context;tool_lookup_mitre_attack` | ## PHÂN TÍCH CASE CASE-0001 - CANH BÁO SOC ### 1. THÔNG TIN CHI TIẾT CANH BÁO / Trường / Giá trị / /--------/---------/  |
-| `BM-0024` | **FN** | `attack_pilot` | `5551` (Lv.10) | `TRUE_POSITIVE` -> `FALSE_POSITIVE` | `tool_check_ip_reputation;tool_check_ip_context;tool_lookup_mitre_attack` | ## PHÂN TÍCH CANH BÁO SOC - CASE-0001 ### 1. THÔNG TIN CHI TIẾT CANH BÁO / Trường / Giá trị / /--------/---------/ / **S |
-| `BM-0025` | **FN** | `attack_pilot` | `100200` (Lv.7) | `TRUE_POSITIVE` -> `FALSE_POSITIVE` | `tool_check_ip_context;tool_check_ip_context;tool_check_ip_reputation;tool_lookup_mitre_attack;tool_lookup_mitre_attack;tool_check_ip_reputation` | ## PHÂN TÍCH CANH BÁO SOC - CASE CASE-0001 ### 1. THÔNG TIN CHI TIẾT CANH BÁO / Trường / Giá trị / /--------/---------/  |
-| `BM-0007` | **FP** | `benign_admin_pilot` | `5901` (Lv.8) | `FALSE_POSITIVE` -> `SUSPICIOUS` | `tool_check_ip_context;tool_query_misp_ioc;tool_check_ip_reputation;tool_wazuh_endpoint_response` | ## PHÂN TÍCH CASE CASE-0001 (ENDPOINT) - ALERT ĐẦU TIÊN ### DỮ LIỆU NHẬN THẤY: / Trường / Giá trị / /--------/---------/ |
-| `BM-0008` | **FP** | `benign_admin_pilot` | `5902` (Lv.8) | `FALSE_POSITIVE` -> `SUSPICIOUS` | `tool_check_ip_context;tool_lookup_mitre_attack;tool_query_misp_ioc;tool_lookup_mitre_attack;tool_wazuh_endpoint_response` | ## PHÂN TÍCH CASE CASE-0001 - SOC ANALYST REPORT --- ### 1. THREAT INTELLIGENCE CHECK / Chỉ số / Kết quả / /--------/--- |
-| `BM-0009` | **FP** | `benign_admin_pilot` | `550` (Lv.7) | `FALSE_POSITIVE` -> `SUSPICIOUS` | `tool_check_file_hash;tool_check_file_hash;tool_lookup_mitre_attack;tool_check_ip_context;tool_query_misp_ioc` | ## PHÂN TÍCH CASE-0001 - ALERT ĐẦU TIÊN ### 1. THÔNG TIN BẢO VỆ HỆ THỐNG / Trường / Giá trị / /--------/---------/ / **C |
-| `BM-0012` | **FP** | `benign_admin_pilot` | `92213` (Lv.15) | `FALSE_POSITIVE` -> `SUSPICIOUS` | `tool_lookup_mitre_attack;tool_lookup_mitre_attack;tool_lookup_mitre_attack;tool_check_ip_context` | # PHÂN TÍCH CASE SOC - CASE-0001 ## Tổng hợp kết quả tra cứu: ### 1. MITRE ATT&CK / Tra cứu / Kết quả / /---------/----- |
-| `BM-0013` | **FP** | `benign_admin_pilot` | `92057` (Lv.12) | `FALSE_POSITIVE` -> `SUSPICIOUS` | `tool_check_file_hash;tool_lookup_mitre_attack;tool_check_ip_context;tool_query_misp_ioc;tool_query_misp_ioc;tool_wazuh_endpoint_response` | ## PHÂN TÍCH CASE CASE-0001 - SOC ANALYST REPORT ### DỮ LIỆU ĐẦU VÀO / Trường / Giá trị / /--------/---------/ / Agent I |
-| `BM-0015` | **FP** | `benign_admin_pilot` | `92073` (Lv.6) | `FALSE_POSITIVE` -> `SUSPICIOUS` | `tool_check_file_hash;tool_check_file_hash;tool_wazuh_endpoint_response` | ## PHÂN TÍCH CASE-0001 - ALERT ĐẦU TIÊN (CASE MEMORY) ### DỮ LIỆU NHẬN THẤY: / Trường / Giá trị / /--------/---------/ / |
-| `BM-0017` | **FP** | `benign_admin_pilot` | `92203` (Lv.6) | `FALSE_POSITIVE` -> `SUSPICIOUS` | `tool_check_ip_context;tool_lookup_mitre_attack;tool_query_misp_ioc;tool_lookup_mitre_attack;tool_check_ip_reputation;tool_decode_base64` | Thinking Process: 1. **Analyze the Request:** * Role: AI SOC Analyst (Senior Level). * Task: Analyze a specific security |
+| Mã mẫu | Rule (Level) | Mô tả cảnh báo | AI phán quyết | Latency |
+| :--- | :---: | :--- | :---: | :---: |
+| `BM-0021` | `Rule 5712` (Lv.10) | sshd: brute force trying to get access to the system. Non exist… | `FALSE_POSITIVE` | 24.49s |
+| `BM-0024` | `Rule 5551` (Lv.10) | PAM: Multiple failed logins in a small period of time. | `FALSE_POSITIVE` | 24.15s |
+| `BM-0025` | `Rule 100200` (Lv.7) | Suricata NIDS alert: 1:2228000:1 detected from 192.168.214.10 t… | `FALSE_POSITIVE` | 26.89s |
+
+### 5.2. Cảnh báo giả chưa lọc được — FP (`7` ca: `7` ca `SUSPICIOUS`, `0` ca `TRUE_POSITIVE`)
+
+| Mã mẫu | Rule (Level) | Mô tả cảnh báo | AI phán quyết | Latency |
+| :--- | :---: | :--- | :---: | :---: |
+| `BM-0007` | `Rule 5901` (Lv.8) | New group added to the system. | `SUSPICIOUS` | 52.18s |
+| `BM-0008` | `Rule 5902` (Lv.8) | New user added to the system. | `SUSPICIOUS` | 43.08s |
+| `BM-0009` | `Rule 550` (Lv.7) | Integrity checksum changed. | `SUSPICIOUS` | 46.50s |
+| `BM-0012` | `Rule 92213` (Lv.15) | Executable file dropped in folder commonly used by malware | `SUSPICIOUS` | 41.95s |
+| `BM-0013` | `Rule 92057` (Lv.12) | Powershell.exe spawned a powershell process which executed a ba… | `SUSPICIOUS` | 40.94s |
+| `BM-0015` | `Rule 92073` (Lv.6) | Powershell executing certutil to decode a file | `SUSPICIOUS` | 34.24s |
+| `BM-0017` | `Rule 92203` (Lv.6) | Executable file created by powershell: C:\\Users\\victim2\\Down… | `SUSPICIOUS` | 65.69s |
+
+- Chi tiết lý do suy luận (`reasoning_excerpt`) và danh sách tool đã gọi (`tools_called`) của từng mẫu lỗi được lưu sạch ở file [`errors_pilot_v0.csv`](errors_pilot_v0.csv) (mở trực tiếp bằng Excel).
