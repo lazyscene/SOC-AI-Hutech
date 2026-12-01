@@ -38,12 +38,20 @@ function toggleMobileSidebar(forceOpen) {
     bd.classList.toggle('hidden', !open);
 }
 
-function switchView(viewName) {
+function switchView(viewName, opts = {}) {
     if (!VIEW_META[viewName]) viewName = 'dashboard';
     activeView = viewName;
     try {
         localStorage.setItem('soc_active_view', viewName);
     } catch (e) {}
+
+    if (viewName === 'cases' && !opts.preserveDetail) {
+        selectedCaseId = '';
+    }
+    if (viewName === 'alerts' && !opts.preserveDetail) {
+        selectedAlertId = '';
+        alertBackContext = null;
+    }
 
     Object.keys(VIEW_META).forEach(k => {
         const sec = document.getElementById(VIEW_META[k].sectionId);
@@ -63,9 +71,18 @@ function switchView(viewName) {
     });
 
     const topTitle = document.getElementById('topbar-view-title');
-    if (topTitle) topTitle.textContent = VIEW_META[viewName].title;
+    if (topTitle) {
+        if (viewName === 'cases' && selectedCaseId) {
+            topTitle.textContent = `Cases / ${selectedCaseId}`;
+        } else if (viewName === 'alerts' && selectedAlertId) {
+            topTitle.textContent = `Alerts / ${selectedAlertId}`;
+        } else {
+            topTitle.textContent = VIEW_META[viewName].title;
+        }
+    }
 
     if (viewName === 'cases') renderCasesFromCache(true);
+    else if (viewName === 'alerts' && typeof renderAlertsFromCache === 'function') renderAlertsFromCache(true);
     else if (viewName === 'assets') renderAssetsFromCache(true);
     else if (viewName === 'rooms') renderContingencyRoomsFromCache(true);
     else if (viewName === 'misp') loadMispIocs();
@@ -75,6 +92,7 @@ function switchView(viewName) {
 
 function toggleMispPanel() { switchView('misp'); }
 function toggleCasePanel() { switchView('cases'); }
+function toggleAlertPanel() { switchView('alerts'); }
 function toggleAssetPanel() { switchView('assets'); }
 function toggleRoomPanel(forceOpen = null) {
     if (forceOpen === false) switchView('dashboard');
@@ -93,7 +111,13 @@ function onGlobalSearchInput() {
     if (activeView === 'cases') {
         const cSearch = document.getElementById('case-search');
         if (cSearch) cSearch.value = val;
+        casePage = 1;
         renderCasesFromCache(true);
+    } else if (activeView === 'alerts') {
+        const aSearch = document.getElementById('alert-search');
+        if (aSearch) aSearch.value = val;
+        alertPage = 1;
+        if (typeof renderAlertsFromCache === 'function') renderAlertsFromCache(true);
     } else if (activeView === 'assets') {
         const aSearch = document.getElementById('asset-search');
         if (aSearch) aSearch.value = val;

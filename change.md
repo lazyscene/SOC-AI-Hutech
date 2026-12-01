@@ -1,10 +1,48 @@
-# Changelog (so với commit `078f1df`)
+# Changelog (so với commit `e302f9a`)
+
+- **Branch:** `scene`
+- **Commit trước:** `e302f9a` — `feat(safety-gate,benchmark): add centralized AI Safety Policy Gate, Web GUI guardrail audit, and action-safety metrics`
+- **Mục tiêu:** Thiết kế lại khu vực **Alerts & Cases** trên Web GUI theo bố cục phẳng kiểu DFIR-IRIS (tách 2 view `Cases` / `Alerts`, bổ sung trang chi tiết Alert đơn cho phép chỉnh sửa `note`, `tags`, `triage_status`), đồng thời xử lý triệt để hiện tượng bão cảnh báo FIM Linux runtime/sandbox và lỗi thiên lệch `TRUE POSITIVE` trên miền Endpoint.
+
+---
+
+### 1. Thiết kế lại Web GUI Alerts & Cases theo bố cục phẳng DFIR-IRIS & Alert Detail (`agent/web/`, `agent/core/`)
+
+- **Tách điều hướng `Cases` và `Alerts` + bảng phẳng (`index.html`, `shell.js`, `store.js`, `iris-theme.css`, `app.js`):**
+  - Tách mục `Alerts & Cases` trên Sidebar thành 2 màn hình riêng: **Cases** (`#view-cases`, bảng phẳng + lọc trạng thái/severity/domain + phân trang + thanh Kill-Chain Parent Incidents thu gọn) và **Alerts** (`#view-alerts`, hàng đợi toàn bộ Alert đơn + lọc triage/level/domain).
+  - Bổ sung `.iris-flat-surface`, `.iris-filter-strip`, `.iris-table`, `.iris-underline-tab`, `.iris-kv-grid` vào `agent/web/static/css/iris-theme.css` và các helper `registerCopyValue`, `copyRegisteredValue`, `getLevelMeta`, `getTriageStatusMeta` trong `agent/web/static/js/core/utils.js`.
+- **Case Detail & Underline Tabs (`agent/web/static/js/modules/cases.js`, `assets.js`):**
+  - Chuyển danh sách Case card lồng thẻ sang bảng phẳng + drill-down **Case Detail** với metadata 3 cột và 6 tab (`Summary`, `Alerts`, `Assets`, `IOCs` có `Copy`/`+ MISP`, `Correlation` với Attack Graph, `Timeline`), kèm ô sửa **Analyst Case Note** (`analyst_note`) chống mất nháp khi polling 1.5s.
+- **Individual Alert Detail & Metadata Editing (`agent/web/static/js/modules/alerts.js`, `case_manager.py`, `routes.py`, `models.py`):**
+  - Nâng giới hạn lưu `full_log` trong `AlertEvent.to_dict()` từ `350` lên `2000` ký tự (`agent/core/models.py`).
+  - Bổ sung mã định danh ổn định `ALT-<case_seq>-<alert_seq>` (kèm backfill idempotent `ensure_all_case_alert_ids()`), hàm `list_all_alerts`, `get_alert_by_id`, `update_alert_metadata` (`note`, `tags`, `triage_status`) và `update_case_note` trong `agent/core/case_manager.py`.
+  - Bổ sung REST API `GET /api/alerts`, `GET /api/alerts/{alert_id}`, `PATCH/POST /api/alerts/{alert_id}` và `PATCH/POST /api/cases/{case_id}/note` trong `agent/web/routes.py`.
+  - Tạo mới `agent/web/static/js/modules/alerts.js` hiển thị Alert Detail gồm `General Info`, `Alert Note & Tags` (chỉnh sửa/lưu + quick-tags), `Context`, `Raw Log / Payload` và `Relationships` + điều hướng `Alert trước` / `Alert sau`.
+
+### 2. Cắt nhiễu FIM Linux runtime/sandbox & Ngắt Confirmation Bias `TRUE POSITIVE` (`configs`, `agent/core/`, `agent/tools/`, `agent/web/`)
+
+- `client-settings/victim-linux-server/ossec.conf`: Bổ sung 2 quy tắc `<ignore type="sregex">` tổng quát loại trừ thư mục runtime/sandbox dưới `/home/<user>/` (`snap`, `.cache`, `.local`, `.config`, `.mozilla`) và tệp journal/session (`-wal`, `-shm`, `-journal`, `.baklz4`, `.jsonlz4`) trong khi giữ nguyên giám sát `realtime` cho `/tmp,/var/tmp,/home`.
+- `agent/core/models.py`, `agent/tools/threat_intel_tools.py`, `agent/core/case_manager.py`, `agent/core/controller.py`:
+  - Bổ sung `EMPTY_FILE_HASHES` và `is_empty_file_hash(...)` để nhận diện mã băm tệp rỗng 0 byte (SHA256/SHA1/MD5 của `""`).
+  - Short-circuit `Verdict: UNKNOWN` khi gặp hash 0 byte thay vì gửi lên VirusTotal/MISP hoặc kích hoạt `has_new_hash` / tách Case FP.
+- `agent/web/state.py` & `agent/core/controller.py`:
+  - Trong `get_agent_memory_context`: không tiêm ngược `Verdict hiện tại: TRUE POSITIVE` của Case `ENDPOINT` vào ngữ cảnh tệp mới; chỉ khớp `[Incident History Memory]` khi trùng `primary_hash` (khác rỗng) hoặc đúng `file_path` trên cùng `agent_id`.
+  - Chuyển `system_prompt` Endpoint trong `controller.py` sang rubric phân loại trung lập theo bằng chứng (`EVIDENCE-BASED RUBRIC`), không suy diễn `TRUE POSITIVE` chỉ từ Wazuh Rule `550` / `T1565.001` khi hash là `404`/`TI_ERROR`/`UNKNOWN`/`0-byte` và không có `process_name` hay payload độc hại.
+
+### 3. Kiểm thử (`tests/`)
+
+- Bổ sung `tests/test_alerts_and_cases_ui_api.py` (kiểm thử `alert_id`, backfill, filter/search, `update_alert_metadata`, `update_case_note` và API routes) và `tests/test_fim_noise_and_bias_fixes.py` (kiểm thử `ossec.conf`, `is_empty_file_hash`, short-circuit VT, cách ly memory Endpoint và prompt `run_agent_loop`).
+- Chạy kiểm thử toàn repo: **60/60 unit tests OK** (`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`), `node --check` trên các module JS Web GUI **OK**.
+
+---
+
+# Changelog các phiên bản trước
+
+## Changelog (so với commit `078f1df`)
 
 - **Branch:** `scene`
 - **Commit trước:** `078f1df` — `chore(benchmark): add pilot_v0 benchmark results, scenario guide, gitignore rules and update change.md`
 - **Mục tiêu trọng tâm (Guardrails Architecture):** Xây dựng và chuẩn hóa kiến trúc **Safety Policy Gate (AI Guardrails)** 2 tầng cho tác tử SOC tự động (`llm_auto`), tách bạch rõ giữa **AI Policy Gate** (chặn hành vi tự động nguy hiểm của LLM) và **Infrastructure Guardrail + Human Confirmation Gate** (kiểm soát an toàn hạ tầng khi Commander thao tác trực tiếp), đồng thời bổ sung audit trail trên Web GUI và bộ chỉ số đánh giá *Wrong Response Actions & Guardrail Blocks* vào Benchmark.
-
----
 
 ### 1. Kiến trúc Safety Policy Gate (AI Guardrails) 2 tầng (`agent/core/`)
 
@@ -41,8 +79,6 @@
 - Cập nhật `tests/test_benchmark_pipeline.py` và `tests/test_fim_and_ti_pipeline.py`: **50/50 unit tests OK** (`unittest`), `node --check` trên `dashboard.js` / `rooms.js` / `assets.js` OK.
 
 ---
-
-# Changelog các phiên bản trước
 
 ## Changelog (so với commit `b95b460`)
 

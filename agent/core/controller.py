@@ -4,6 +4,7 @@ import time
 import threading
 from datetime import datetime
 from core.llm import call_ollama
+from core.models import is_empty_file_hash
 from core.parsers import parse_verdict, extract_mitre_tags, extract_ti_summary
 from core.network_utils import is_external_wan_ip
 from core.case_manager import (
@@ -86,16 +87,19 @@ def run_agent_loop(alert_summary: dict):
         pre_enriched_hash_result = None
 
         if primary_hash:
-            try:
-                pre_enriched_hash_result = tool_check_file_hash(primary_hash)
-                tool_history.append({
-                    "role": "tool",
-                    "content": str(pre_enriched_hash_result),
-                    "name": "tool_check_file_hash"
-                })
-            except Exception as ex:
-                pre_enriched_hash_result = f"[TI Hash] Lỗi khi tra cứu hash {primary_hash}: {ex}. Status: TI_ERROR / UNKNOWN"
-                log_event("ERROR", pre_enriched_hash_result)
+            if is_empty_file_hash(primary_hash):
+                pre_enriched_hash_result = "[TI Hash] Tep rong 0 byte (empty file hash) — bo qua tra cuu VirusTotal/MISP. Verdict: UNKNOWN"
+            else:
+                try:
+                    pre_enriched_hash_result = tool_check_file_hash(primary_hash)
+                    tool_history.append({
+                        "role": "tool",
+                        "content": str(pre_enriched_hash_result),
+                        "name": "tool_check_file_hash"
+                    })
+                except Exception as ex:
+                    pre_enriched_hash_result = f"[TI Hash] Lỗi khi tra cứu hash {primary_hash}: {ex}. Status: TI_ERROR / UNKNOWN"
+                    log_event("ERROR", pre_enriched_hash_result)
 
         # =========================================================================
         # GIAI ĐOẠN 1 (FAST CONTAINMENT): PHẢN ỨNG TỨC THÌ TẠI MÁY TRẠM QUA WAZUH AR
@@ -135,11 +139,15 @@ def run_agent_loop(alert_summary: dict):
                 "1. Su dung ket qua Threat Intel ma hash da duoc cung cap san (TUYET DOI KHONG tu bia dat so luong engine VirusTotal).\n"
                 "2. Neu co chuoi Base64 hoac command ma hoa, goi tool_decode_base64 de giai ma.\n"
                 "3. AN TOAN FIREWALL: Day la su kien Endpoint noi bo (src_ip la 'unknown'), TUYET DOI KHONG goi tool_block_firewall_ip.\n"
-                "4. PHAN UNG MAY TRAM 2 GIAI DOAN (Wazuh Active Response tool_wazuh_endpoint_response):\n"
-                "   - O Giai doan 1 (neu da kich hoat), he thong da CACH LY FILE, DUNG TIEN TRINH va CO LAP MANG TAM THOI may tram.\n"
-                "   - Sau khi dieu tra log: Neu tep doc hai CHUA DUOC THUC THI (chi la FIM syscheck added/modified nam tren dia) HOAC KHONG CO KHA NANG LAY LAN NGANG, hay goi tool_wazuh_endpoint_response(action='release_isolation') de MO CO LAP MANG nhung VAN GIU CACH LY FILE.\n"
-                "   - Neu ma doc DA DUOC THUC THI (co tien trinh Sysmon/Auditd/PowerShell/Reverse shell) VA CO NGUY CO LAY LAN / KET NOI C2 (T1021, T1570, T1059), hay goi tool_wazuh_endpoint_response(action='keep_isolated') de GIU CO LAP MANG.\n"
-                "5. Cuoi cung, ket luan bang tieng Viet theo dinh dang ro rang:\n"
+                "4. TIEU CHI PHAN LOAI KHACH QUAN DUA TREN BANG CHUNG (EVIDENCE-BASED RUBRIC):\n"
+                "   - TRUE POSITIVE: CHI ket luan khi Threat Intel (VirusTotal/MISP) xac nhan MALICIOUS HOAC co bang chung thuc thi / duy tri truy cap doc hai ro rang (reverse shell, ket noi C2, chay lenh/script doc hai, webshell, khai thac xac thuc).\n"
+                "   - UNKNOWN: Canh bao FIM thay doi/them tep don le (ke ca mac dinh Wazuh Rule 550 / MITRE T1565.001) ma hash la 404 Not Found / TI_ERROR / UNKNOWN / 0-byte rong VA KHONG co tien trinh bat thuong (process_name rong/null) hay payload doc hai — TUYET DOI KHONG suy dien TRUE POSITIVE chi tu Rule 550, T1565.001 hay su co cu cua tep khac tren cung may.\n"
+                "   - FALSE POSITIVE: Khi Threat Intel xac nhan CLEAN hoac bang chung the hien hoat dong he dieu hanh / runtime ung dung hop le.\n"
+                "   - SUSPICIOUS: Khi co dau hieu bat thuong ve vi tri tep thuc thi/script hoac hanh vi nghi van nhung chua du ket luan.\n"
+                "5. PHAN UNG MAY TRAM 2 GIAI DOAN (Wazuh Active Response tool_wazuh_endpoint_response — CHI KHI Giai doan 1 da kich hoat va da co bang chung doc hai/co lap):\n"
+                "   - Neu Giai doan 1 da kich hoat va tep doc hai CHUA DUOC THUC THI hoac KHONG CO KHA NANG LAY LAN NGANG, goi tool_wazuh_endpoint_response(action='release_isolation') de MO CO LAP MANG nhung VAN GIU CACH LY FILE.\n"
+                "   - Neu ma doc DA DUOC THUC THI (co tien trinh Sysmon/Auditd/PowerShell/Reverse shell) VA CO NGUY CO LAY LAN / KET NOI C2 (T1021, T1570, T1059), goi tool_wazuh_endpoint_response(action='keep_isolated') de GIU CO LAP MANG.\n"
+                "6. Cuoi cung, ket luan bang tieng Viet theo dinh dang ro rang:\n"
                 "   - Phan quyet: [TRUE POSITIVE | FALSE POSITIVE | SUSPICIOUS | UNKNOWN]\n"
                 "   - MITRE ATT&CK: [Ma & Ten ky thuat neu co bang chung ro rang]\n"
                 "   - Threat Intelligence: [Ket qua TI Hash]\n"

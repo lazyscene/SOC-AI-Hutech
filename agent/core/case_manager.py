@@ -5,6 +5,7 @@ import time
 import threading
 from datetime import datetime
 from typing import Optional, Dict, List, Any, Tuple
+from core.models import is_empty_file_hash
 from web.state import STATE, log_event, save_persistent_state, format_vn_time
 
 CASE_IDLE_TIMEOUT_SECONDS = int(os.getenv("SOC_CASE_IDLE_TIMEOUT", "1800"))     # 30 phút không có alert mới
@@ -30,6 +31,8 @@ SEVERITY_RANK = {
     "HIGH": 3,
     "CRITICAL": 4,
 }
+
+ALERT_TRIAGE_STATUSES = ("NEW", "INVESTIGATING", "CONFIRMED_TP", "FALSE_POSITIVE", "CLOSED")
 
 DEFAULT_AGENT_IP_MAP: Dict[str, List[str]] = {
     "002": ["192.168.214.10"],
@@ -444,9 +447,96 @@ def _determine_domain_and_key(alert_summary: Dict[str, Any]) -> Tuple[str, str, 
     return domain, corr_key, src_ip, agent_id, victim_ip
 
 
-def _build_audit_alert_record(alert_summary: Dict[str, Any], ts: float) -> Dict[str, Any]:
+def _format_alert_id(case_id: str, seq: int) -> str:
+    """Định dạng mã alert đơn gắn theo case: CASE-0001 + 1 -> ALT-0001-001."""
+    clean_id = str(case_id or "").strip()
+    suffix = clean_id.split("-", 1)[1] if "-" in clean_id else (clean_id or "0000")
+    return f"ALT-{suffix}-{int(seq):03d}"
+
+
+def _parse_alert_seq(alert_id: Any) -> int:
+    text = str(alert_id or "").strip()
+    m = re.match(r"^ALT-[^-]+-(\d+)$", text, re.IGNORECASE)
+    if m:
+        try:
+            return int(m.group(1))
+        except ValueError:
+            return 0
+    return 0
+
+
+def _normalize_alert_tags(tags: Any) -> List[str]:
+    if tags is None:
+        return []
+    raw_items = tags.split(",") if isinstance(tags, str) else (list(tags) if isinstance(tags, (list, tuple, set)) else [str(tags)])
+    cleaned: List[str] = []
+    seen = set()
+    for item in raw_items:
+        tag = str(item or "").strip()[:40]
+        if not tag:
+            continue
+        key = tag.lower()
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(tag)
+        if len(cleaned) >= 20:
+            break
+    return cleaned
+
+
+def _ensure_case_alert_ids_locked(case: Dict[str, Any]) -> None:
+    """Đảm bảo mọi alert trong case đều có alert_id ổn định và trường triage mặc định."""
+    if not isinstance(case, dict):
+        return
+    case.setdefault("analyst_note", "")
+    case_id = str(case.get("id") or "CASE-0000")
+    alerts = case.get("incident_alerts")
+    if not isinstance(alerts, list):
+        case["incident_alerts"] = []
+        case.setdefault("next_alert_seq", 0)
+        return
+
+    max_seq = int(case.get("next_alert_seq", 0) or 0)
+    for a in alerts:
+        if isinstance(a, dict):
+            seq = _parse_alert_seq(a.get("alert_id"))
+            if seq > max_seq:
+                max_seq = seq
+
+    for a in alerts:
+        if not isinstance(a, dict):
+            continue
+        if not str(a.get("alert_id") or "").strip():
+            max_seq += 1
+            a["alert_id"] = _format_alert_id(case_id, max_seq)
+        a.setdefault("note", "")
+        if not isinstance(a.get("tags"), list):
+            a["tags"] = _normalize_alert_tags(a.get("tags"))
+        triage = str(a.get("triage_status") or "NEW").strip().upper()
+        a["triage_status"] = triage if triage in ALERT_TRIAGE_STATUSES else "NEW"
+        a.setdefault("updated_at", None)
+
+    case["next_alert_seq"] = max_seq
+
+
+def ensure_all_case_alert_ids() -> None:
+    """Backfill idempotent alert_id & metadata mặc định cho toàn bộ Case (kể cả từ soc_state cũ)."""
+    with _CASE_LOCK:
+        for c in STATE.get("cases", []):
+            if isinstance(c, dict):
+                _ensure_case_alert_ids_locked(c)
+
+
+def _build_audit_alert_record(alert_summary: Dict[str, Any], ts: float, alert_id: Optional[str] = None) -> Dict[str, Any]:
     """Chuẩn hóa bản ghi alert gốc lưu vào incident_alerts để kiểm toán và replay."""
     record = dict(alert_summary)
+    if alert_id and not str(record.get("alert_id") or "").strip():
+        record["alert_id"] = alert_id
+    record.setdefault("note", "")
+    record["tags"] = _normalize_alert_tags(record.get("tags"))
+    triage = str(record.get("triage_status") or "NEW").strip().upper()
+    record["triage_status"] = triage if triage in ALERT_TRIAGE_STATUSES else "NEW"
+    record.setdefault("updated_at", None)
     record.setdefault("captured_at", _format_ts(ts))
     record["captured_at_ts"] = ts
     return record
@@ -517,10 +607,11 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         previous_fp_id = None
 
         # Kiểm tra quy tắc Case FP: Không âm thầm gộp alert bất thường mới vào Case FP
+        is_nonempty_hash = bool(primary_hash and not is_empty_file_hash(primary_hash))
         if active_case and str(active_case.get("verdict", "")).upper() == "FALSE POSITIVE":
             is_new_rule = bool(rule_id and rule_id not in active_case.get("seen_rule_ids", []))
             is_new_mitre = any(m not in active_case.get("seen_mitre_ids", []) for m in mitre_codes)
-            is_new_hash = bool(primary_hash and primary_hash not in active_case.get("seen_hashes", []))
+            is_new_hash = bool(is_nonempty_hash and primary_hash not in active_case.get("seen_hashes", []))
             is_anomalous_level = level >= 6 or level > int(active_case.get("max_level", 0) or 0)
             if is_new_rule or is_new_mitre or is_new_hash or is_anomalous_level:
                 active_case["status"] = "CLOSED"
@@ -582,6 +673,8 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
                 "ti_summary": None,
                 "actions_taken": [],
                 "summary": "",
+                "analyst_note": "",
+                "next_alert_seq": 0,
                 "related_case_ids": [],
                 "parent_incident_id": None,
                 "reopened_from_case_id": previous_fp_id,
@@ -607,7 +700,7 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
 
         has_new_rule = bool(rule_id and rule_id not in seen_rules)
         has_new_mitre = any(m not in seen_mitres for m in mitre_codes)
-        has_new_hash = bool(primary_hash and primary_hash not in seen_hashes)
+        has_new_hash = bool(is_nonempty_hash and primary_hash not in seen_hashes)
         has_new_payload = bool(encoded_payload and encoded_payload not in seen_payloads)
         has_higher_level = level > int(active_case.get("max_level", 0) or 0)
 
@@ -628,14 +721,18 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         for m in mitre_codes:
             if m not in seen_mitres:
                 seen_mitres.append(m)
-        if primary_hash and primary_hash not in seen_hashes:
+        if is_nonempty_hash and primary_hash not in seen_hashes:
             seen_hashes.append(primary_hash)
         if encoded_payload and encoded_payload not in seen_payloads:
             seen_payloads.append(encoded_payload)
 
-        # Lưu alert gốc vào incident_alerts
-        audit_rec = _build_audit_alert_record(normalized_alert, ts)
+        # Lưu alert gốc vào incident_alerts kèm alert_id ổn định
+        _ensure_case_alert_ids_locked(active_case)
         inc_alerts = active_case.setdefault("incident_alerts", [])
+        next_seq = max(int(active_case.get("next_alert_seq", 0) or 0), len(inc_alerts)) + 1
+        active_case["next_alert_seq"] = next_seq
+        new_alert_id = _format_alert_id(active_case["id"], next_seq)
+        audit_rec = _build_audit_alert_record(normalized_alert, ts, alert_id=new_alert_id)
         inc_alerts.append(audit_rec)
         if len(inc_alerts) > MAX_INCIDENT_ALERTS_PER_CASE:
             inc_alerts.pop(0)
@@ -931,6 +1028,155 @@ def get_case_by_id(case_id: str) -> Optional[Dict[str, Any]]:
         if isinstance(c, dict) and c.get("id") == case_id:
             return c
     return None
+
+
+def _enrich_alert_view(case: Dict[str, Any], alert: Dict[str, Any]) -> Dict[str, Any]:
+    view = dict(alert)
+    view["case_id"] = case.get("id")
+    view["case_title"] = case.get("title")
+    view["case_domain"] = case.get("domain")
+    view["case_status"] = case.get("status")
+    view["case_severity"] = case.get("severity")
+    view["case_verdict"] = case.get("verdict")
+    view["parent_incident_id"] = case.get("parent_incident_id")
+    return view
+
+
+def list_all_alerts(
+    case_id: str = "",
+    status: str = "",
+    domain: str = "",
+    min_level: int = 0,
+    query: str = "",
+) -> List[Dict[str, Any]]:
+    """Trả về danh sách phẳng toàn bộ alert đơn từ mọi Case, sắp xếp mới nhất trước."""
+    ensure_all_case_alert_ids()
+    case_filter = str(case_id or "").strip()
+    status_filter = str(status or "").strip().upper()
+    domain_filter = str(domain or "").strip().upper()
+    min_lvl = int(min_level or 0)
+    q = str(query or "").strip().lower()
+
+    results: List[Dict[str, Any]] = []
+    with _CASE_LOCK:
+        for c in STATE.get("cases", []):
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("id") or "")
+            cdom = str(c.get("domain") or "").upper()
+            if case_filter and cid != case_filter:
+                continue
+            if domain_filter and cdom != domain_filter:
+                continue
+
+            for a in c.get("incident_alerts", []):
+                if not isinstance(a, dict):
+                    continue
+                triage = str(a.get("triage_status") or "NEW").upper()
+                lvl = int(a.get("level", 0) or 0)
+                if status_filter and triage != status_filter:
+                    continue
+                if min_lvl > 0 and lvl < min_lvl:
+                    continue
+                if q:
+                    tags_str = " ".join(str(t) for t in (a.get("tags") or []))
+                    hay = " ".join(
+                        str(x or "")
+                        for x in (
+                            a.get("alert_id"),
+                            a.get("title"),
+                            a.get("rule_id"),
+                            a.get("src_ip"),
+                            a.get("victim_ip"),
+                            a.get("dest_ip"),
+                            a.get("agent"),
+                            a.get("agent_id"),
+                            a.get("file_path"),
+                            a.get("primary_hash"),
+                            a.get("note"),
+                            tags_str,
+                            cid,
+                        )
+                    ).lower()
+                    if q not in hay:
+                        continue
+                results.append(_enrich_alert_view(c, a))
+
+    results.sort(key=lambda item: float(item.get("captured_at_ts", 0) or 0), reverse=True)
+    return results
+
+
+def get_alert_by_id(alert_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Tìm cặp (case, alert) tương ứng với alert_id."""
+    target = str(alert_id or "").strip()
+    if not target:
+        return None, None
+    ensure_all_case_alert_ids()
+    with _CASE_LOCK:
+        for c in STATE.get("cases", []):
+            if not isinstance(c, dict):
+                continue
+            for a in c.get("incident_alerts", []):
+                if isinstance(a, dict) and str(a.get("alert_id") or "").strip() == target:
+                    return c, a
+    return None, None
+
+
+def update_alert_metadata(
+    alert_id: str,
+    note: Optional[str] = None,
+    tags: Optional[Any] = None,
+    triage_status: Optional[str] = None,
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]:
+    """Cập nhật note, tags và triage_status cho một alert đơn, lưu bền vững."""
+    with _CASE_LOCK:
+        case, alert = get_alert_by_id(alert_id)
+        if not case or not alert:
+            return False, None, None, f"Không tìm thấy Alert {alert_id}."
+
+        if triage_status is not None:
+            norm_status = str(triage_status or "").strip().upper()
+            if norm_status not in ALERT_TRIAGE_STATUSES:
+                return (
+                    False,
+                    None,
+                    None,
+                    f"Trạng thái triage không hợp lệ: '{triage_status}'. Hợp lệ: {', '.join(ALERT_TRIAGE_STATUSES)}.",
+                )
+            alert["triage_status"] = norm_status
+
+        if tags is not None:
+            alert["tags"] = _normalize_alert_tags(tags)
+
+        if note is not None:
+            alert["note"] = str(note or "").strip()[:4000]
+
+        now_ts = time.time()
+        ts_str = _format_ts(now_ts)
+        alert["updated_at"] = ts_str
+        case["updated_at"] = ts_str
+        log_event(
+            "CASE",
+            f"📝 Cập nhật thông tin Alert {alert.get('alert_id')} ({case.get('id')}): "
+            f"triage={alert.get('triage_status')}, tags={len(alert.get('tags', []))}"
+        )
+        save_persistent_state()
+        return True, _enrich_alert_view(case, alert), case, f"Đã lưu thông tin Alert {alert.get('alert_id')}."
+
+
+def update_case_note(case_id: str, note: str = "") -> Tuple[bool, Optional[Dict[str, Any]], str]:
+    """Lưu ghi chú điều tra của Analyst cho một Case."""
+    with _CASE_LOCK:
+        ensure_all_case_alert_ids()
+        case = get_case_by_id(case_id)
+        if not case:
+            return False, None, f"Không tìm thấy Case {case_id}."
+
+        case["analyst_note"] = str(note or "").strip()[:8000]
+        case["updated_at"] = _format_ts(time.time())
+        log_event("CASE", f"📝 Đã cập nhật ghi chú phân tích cho {case_id}.")
+        save_persistent_state()
+        return True, case, f"Đã lưu ghi chú cho {case_id}."
 
 
 def update_case_status(case_id: str, new_status: str, reason: str = "") -> Tuple[bool, Optional[Dict[str, Any]], str]:

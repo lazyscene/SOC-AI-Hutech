@@ -7,7 +7,7 @@ import requests
 from collections import deque
 from tools.base import register_tool
 from web.state import STATE, log_event
-from core.models import normalize_hash
+from core.models import normalize_hash, is_empty_file_hash
 from core.network_utils import classify_subnet, is_valid_ip, is_private_ip, is_external_wan_ip
 from core.misp_vault import query_ioc_vault, fetch_open_misp_feeds
 
@@ -214,6 +214,9 @@ def tool_check_file_hash(file_hash: str):
     valid_hash = normalize_hash(file_hash)
     if not valid_hash:
         return f"[Bỏ qua] Mã hash không hợp lệ: '{file_hash}'. Yêu cầu chuỗi Hexadecimal MD5 (32), SHA1 (40), hoặc SHA256 (64 ký tự)."
+
+    if is_empty_file_hash(valid_hash):
+        return "[TI Hash] Tep rong 0 byte (empty file hash chuan he thong) — bo qua tra cuu VirusTotal/MISP. Verdict: UNKNOWN"
 
     clean_hash = valid_hash
     log_event("TOOL", f"Tra cứu Threat Intel mã Hash: {clean_hash[:16]}...")

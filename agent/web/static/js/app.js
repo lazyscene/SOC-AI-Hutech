@@ -12,7 +12,11 @@ async function refresh() {
         const openCaseCount = (data.cases || []).filter(c => c.status !== 'CLOSED').length;
         const caseCountBadge = document.getElementById('btn-case-count');
         if (caseCountBadge) caseCountBadge.innerText = openCaseCount;
+        const totalAlertCount = (data.cases || []).reduce((acc, c) => acc + ((c.incident_alerts || []).length), 0);
+        const alertCountBadge = document.getElementById('btn-alert-count');
+        if (alertCountBadge) alertCountBadge.innerText = totalAlertCount;
         renderCasesFromCache();
+        if (typeof renderAlertsFromCache === 'function') renderAlertsFromCache();
 
         cachedAssetsData = data.assets || [];
         const assetCountBadge = document.getElementById('btn-asset-count');

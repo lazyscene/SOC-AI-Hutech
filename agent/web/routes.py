@@ -10,9 +10,15 @@ from core.misp_vault import get_ioc_records, add_ioc_record, fetch_open_misp_fee
 from core.case_manager import (
     _CASE_LOCK,
     close_expired_cases,
+    ensure_all_case_alert_ids,
     get_case_by_id,
     update_case_status,
+    update_case_note,
     build_and_save_case_graph,
+    list_all_alerts,
+    get_alert_by_id,
+    update_alert_metadata,
+    _enrich_alert_view,
 )
 from core.asset_manager import (
     get_assets_with_case_counts,
@@ -40,6 +46,7 @@ router = APIRouter()
 @router.get("/api/state")
 def get_state():
     close_expired_cases()
+    ensure_all_case_alert_ids()
     rooms_overview = get_contingency_rooms_overview()
     return {
         "stats": STATE["stats"],
@@ -68,6 +75,7 @@ def get_guardrails(limit: int = 100):
 @router.get("/api/cases")
 def get_cases(domain: str = "", status: str = ""):
     close_expired_cases()
+    ensure_all_case_alert_ids()
     cases = list(STATE.get("cases", []))
     if domain:
         d_up = domain.strip().upper()
@@ -87,6 +95,71 @@ def set_case_status(case_id: str, payload: dict):
     reason = payload.get("reason", "")
     ok, updated_case, msg = update_case_status(case_id, new_status, reason)
     return {"success": ok, "case": updated_case, "message": msg}
+
+
+@router.patch("/api/cases/{case_id}/note")
+@router.post("/api/cases/{case_id}/note")
+def patch_case_note(case_id: str, payload: dict = Body(default={})):
+    note = payload.get("note", "") if isinstance(payload, dict) else ""
+    ok, updated_case, msg = update_case_note(case_id, note)
+    return {"success": ok, "case": updated_case, "message": msg}
+
+
+@router.get("/api/alerts")
+def get_alerts(
+    case_id: str = "",
+    status: str = "",
+    domain: str = "",
+    min_level: int = 0,
+    q: str = "",
+):
+    close_expired_cases()
+    alerts = list_all_alerts(
+        case_id=case_id,
+        status=status,
+        domain=domain,
+        min_level=min_level,
+        query=q,
+    )
+    return {"alerts": alerts, "total": len(alerts)}
+
+
+@router.get("/api/alerts/{alert_id}")
+def get_alert_detail(alert_id: str):
+    close_expired_cases()
+    case_obj, alert_obj = get_alert_by_id(alert_id)
+    if not case_obj or not alert_obj:
+        return {
+            "success": False,
+            "alert": None,
+            "case": None,
+            "message": f"Không tìm thấy Alert {alert_id}.",
+        }
+    return {
+        "success": True,
+        "alert": _enrich_alert_view(case_obj, alert_obj),
+        "case": case_obj,
+    }
+
+
+@router.patch("/api/alerts/{alert_id}")
+@router.post("/api/alerts/{alert_id}")
+def patch_alert(alert_id: str, payload: dict = Body(default={})):
+    body = payload if isinstance(payload, dict) else {}
+    kwargs = {}
+    if "note" in body:
+        kwargs["note"] = body.get("note")
+    if "tags" in body:
+        kwargs["tags"] = body.get("tags")
+    if "triage_status" in body:
+        kwargs["triage_status"] = body.get("triage_status")
+    ok, updated_alert, parent_case, msg = update_alert_metadata(alert_id, **kwargs)
+    return {
+        "success": ok,
+        "alert": updated_alert,
+        "case": parent_case,
+        "message": msg,
+    }
 
 @router.post("/api/cases/{case_id}/replay")
 def replay_case(case_id: str):

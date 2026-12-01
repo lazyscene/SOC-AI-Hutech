@@ -63,10 +63,18 @@
                     <div class="space-y-1">
                         <button id="btn-toggle-cases" data-view="cases" onclick="switchView('cases')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
                             <span class="flex items-center gap-2.5 min-w-0">
-                                <i data-lucide="bell" class="h-4 w-4 shrink-0"></i>
-                                <span class="sidebar-label truncate">Alerts &amp; Cases</span>
+                                <i data-lucide="layers" class="h-4 w-4 shrink-0"></i>
+                                <span class="sidebar-label truncate">Cases</span>
                             </span>
                             <span id="btn-case-count" class="sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/25">0</span>
+                        </button>
+
+                        <button id="btn-toggle-alerts" data-view="alerts" onclick="switchView('alerts')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
+                            <span class="flex items-center gap-2.5 min-w-0">
+                                <i data-lucide="bell" class="h-4 w-4 shrink-0"></i>
+                                <span class="sidebar-label truncate">Alerts</span>
+                            </span>
+                            <span id="btn-alert-count" class="sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-blue-500/15 text-blue-600 dark:text-blue-300 border border-blue-500/25">0</span>
                         </button>
 
                         <button id="btn-toggle-rooms" data-view="rooms" onclick="switchView('rooms')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
@@ -564,40 +572,160 @@
                     </div>
                 </section>
 
-                <!-- ==================== VIEW 3: ALERTS & CASE MANAGEMENT ==================== -->
+                <!-- ==================== VIEW 3: CASES MANAGEMENT (FLAT IRIS CANVAS) ==================== -->
                 <section id="view-cases" class="workspace-view hidden max-w-7xl mx-auto">
-                    <div id="case-panel" class="iris-panel p-5 space-y-4">
-                        <div class="flex flex-wrap justify-between items-center border-b border-border pb-3 gap-3">
-                            <div class="flex items-center gap-2.5">
-                                <span class="text-cyan-600 dark:text-cyan-400 font-bold text-sm inline-flex items-center gap-2"><i data-lucide="folder-open" class="h-4 w-4"></i><span>QUẢN LÝ HỒ SƠ SỰ CỐ (ALERTS &amp; CASE MANAGEMENT)</span></span>
-                                <span id="case-summary-count" class="text-xs font-mono text-muted-foreground">(0 Cases | 0 Incidents Cha)</span>
-                            </div>
-                            <div class="flex flex-wrap items-center gap-2 text-xs">
-                                <div class="relative">
-                                    <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
-                                    <input id="case-search" oninput="renderCasesFromCache(true)" type="text" placeholder="Tìm mã Case, IP, Agent..." class="iris-input pl-8 pr-2.5 py-1.5 w-48 font-mono text-xs">
+                    <div id="case-panel" class="iris-flat-surface">
+                        <!-- Cases List View -->
+                        <div id="cases-list-view">
+                            <div class="iris-filter-strip flex flex-col gap-2.5 px-5 py-3 xl:flex-row xl:items-center xl:justify-between">
+                                <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                                    <h2 class="text-sm font-semibold tracking-tight text-foreground inline-flex items-center gap-2">
+                                        <i data-lucide="layers" class="h-4 w-4 text-cyan-600 dark:text-cyan-400"></i>
+                                        <span>Cases</span>
+                                    </h2>
+                                    <span id="case-summary-count" class="text-xs font-mono text-muted-foreground">0 total · 0 đang mở</span>
+                                    <button id="btn-toggle-parent-incidents" type="button" onclick="toggleParentIncidentsBar()" class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition">
+                                        <i data-lucide="link-2" class="h-3 w-3"></i>
+                                        <span id="btn-parent-incidents-label">Kill-Chain Incidents</span>
+                                    </button>
                                 </div>
-                                <select id="case-filter-domain" onchange="renderCasesFromCache(true)" class="iris-input px-2.5 py-1.5 text-xs">
-                                    <option value="">Tất cả Miền (ALL)</option>
-                                    <option value="NETWORK">Miền Mạng (NETWORK)</option>
-                                    <option value="ENDPOINT">Miền Máy Trạm (ENDPOINT)</option>
-                                </select>
-                                <select id="case-filter-status" onchange="renderCasesFromCache(true)" class="iris-input px-2.5 py-1.5 text-xs">
-                                    <option value="">Tất cả Trạng thái</option>
-                                    <option value="OPEN">Đang mở (OPEN)</option>
-                                    <option value="CLOSED">Đã đóng (CLOSED)</option>
-                                </select>
+
+                                <div class="flex flex-wrap items-center gap-2 text-xs">
+                                    <select id="case-filter-status" onchange="onCaseFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả trạng thái</option>
+                                        <option value="OPEN">OPEN</option>
+                                        <option value="CLOSED">CLOSED</option>
+                                    </select>
+                                    <select id="case-filter-severity" onchange="onCaseFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả mức độ</option>
+                                        <option value="CRITICAL">CRITICAL</option>
+                                        <option value="HIGH">HIGH</option>
+                                        <option value="MEDIUM">MEDIUM</option>
+                                        <option value="LOW">LOW</option>
+                                    </select>
+                                    <select id="case-filter-domain" onchange="onCaseFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả miền</option>
+                                        <option value="NETWORK">NETWORK</option>
+                                        <option value="ENDPOINT">ENDPOINT</option>
+                                    </select>
+                                    <div class="relative">
+                                        <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                        <input id="case-search" oninput="onCaseFilterChange()" type="text" placeholder="Tìm mã Case, IP, Agent..." class="iris-input pl-8 pr-2.5 py-1.5 w-48 font-mono text-xs">
+                                    </div>
+                                    <select id="case-page-size" onchange="onCasePageSizeChange(this.value)" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="15">15 / trang</option>
+                                        <option value="25" selected>25 / trang</option>
+                                        <option value="50">50 / trang</option>
+                                    </select>
+                                </div>
                             </div>
+
+                            <!-- Collapsible Parent Incidents (Kill-Chain Correlation) -->
+                            <div id="parent-incidents-section" class="hidden border-b border-border bg-rose-500/5 px-5 py-3 space-y-2">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-[11px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 inline-flex items-center gap-1.5">
+                                        <i data-lucide="link-2" class="h-3.5 w-3.5"></i>
+                                        <span>Chuỗi Tấn Công Đa Miền (Parent Incidents)</span>
+                                    </span>
+                                    <button type="button" onclick="toggleParentIncidentsBar()" class="text-[11px] text-muted-foreground hover:text-foreground">Thu gọn</button>
+                                </div>
+                                <div id="parent-incidents-list" class="space-y-2"></div>
+                            </div>
+
+                            <!-- Cases Flat Table -->
+                            <div id="cases-table-wrap" class="overflow-x-auto max-h-[68vh]">
+                                <table class="iris-table">
+                                    <thead class="sticky top-0 z-10">
+                                        <tr>
+                                            <th>Case</th>
+                                            <th>Severity</th>
+                                            <th>Status</th>
+                                            <th>Verdict</th>
+                                            <th>Alerts</th>
+                                            <th>Target / Scope</th>
+                                            <th>Updated</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="cases-table-body"></tbody>
+                                </table>
+                            </div>
+
+                            <div id="cases-pagination" class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-2.5 text-xs text-muted-foreground bg-muted/15"></div>
                         </div>
 
-                        <!-- Parent Incidents (Kill-Chain Correlation) -->
-                        <div id="parent-incidents-section" class="hidden space-y-2">
-                            <div class="text-xs font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider inline-flex items-center gap-1.5"><i data-lucide="link-2" class="h-3.5 w-3.5"></i><span>Chuỗi Tấn Công Đa Miền (Parent Incidents / Related Cases)</span></div>
-                            <div id="parent-incidents-list" class="space-y-2"></div>
+                        <!-- Case Detail View (Drill-down Workspace with Underline Tabs) -->
+                        <div id="case-detail-view" class="hidden"></div>
+                    </div>
+                </section>
+
+                <!-- ==================== VIEW 3B: ALERTS QUEUE & INDIVIDUAL ALERT DETAIL ==================== -->
+                <section id="view-alerts" class="workspace-view hidden max-w-7xl mx-auto">
+                    <div id="alert-panel" class="iris-flat-surface">
+                        <!-- Alerts List View -->
+                        <div id="alerts-list-view">
+                            <div class="iris-filter-strip flex flex-col gap-2.5 px-5 py-3 xl:flex-row xl:items-center xl:justify-between">
+                                <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                                    <h2 class="text-sm font-semibold tracking-tight text-foreground inline-flex items-center gap-2">
+                                        <i data-lucide="bell" class="h-4 w-4 text-blue-600 dark:text-blue-400"></i>
+                                        <span>Alerts</span>
+                                    </h2>
+                                    <span id="alert-summary-count" class="text-xs font-mono text-muted-foreground">0 total · 0 mới</span>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-2 text-xs">
+                                    <select id="alert-filter-status" onchange="onAlertFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả triage</option>
+                                        <option value="NEW">New</option>
+                                        <option value="INVESTIGATING">Investigating</option>
+                                        <option value="CONFIRMED_TP">Confirmed TP</option>
+                                        <option value="FALSE_POSITIVE">False Positive</option>
+                                        <option value="CLOSED">Closed</option>
+                                    </select>
+                                    <select id="alert-filter-level" onchange="onAlertFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả level</option>
+                                        <option value="12">Critical (Lv.&gt;=12)</option>
+                                        <option value="10">High+ (Lv.&gt;=10)</option>
+                                        <option value="7">Medium+ (Lv.&gt;=7)</option>
+                                    </select>
+                                    <select id="alert-filter-domain" onchange="onAlertFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả miền</option>
+                                        <option value="NETWORK">NETWORK</option>
+                                        <option value="ENDPOINT">ENDPOINT</option>
+                                    </select>
+                                    <div class="relative">
+                                        <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                        <input id="alert-search" oninput="onAlertFilterChange()" type="text" placeholder="Tìm alert, IP, rule, hash, tag..." class="iris-input pl-8 pr-2.5 py-1.5 w-52 font-mono text-xs">
+                                    </div>
+                                    <select id="alert-page-size" onchange="onAlertPageSizeChange(this.value)" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="15">15 / trang</option>
+                                        <option value="25" selected>25 / trang</option>
+                                        <option value="50">50 / trang</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div id="alerts-table-wrap" class="overflow-x-auto max-h-[68vh]">
+                                <table class="iris-table">
+                                    <thead class="sticky top-0 z-10">
+                                        <tr>
+                                            <th>Alert</th>
+                                            <th>Level</th>
+                                            <th>Source</th>
+                                            <th>Triage</th>
+                                            <th>Linked Case</th>
+                                            <th>Target / Artifact</th>
+                                            <th>Event Time</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="alerts-table-body"></tbody>
+                                </table>
+                            </div>
+
+                            <div id="alerts-pagination" class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-2.5 text-xs text-muted-foreground bg-muted/15"></div>
                         </div>
 
-                        <!-- Cases Cards -->
-                        <div id="cases-list" class="space-y-3 text-xs"></div>
+                        <!-- Individual Alert Detail View (IRIS Style) -->
+                        <div id="alert-detail-view" class="hidden"></div>
                     </div>
                 </section>
 
@@ -809,6 +937,7 @@
     <script src="/static/js/core/utils.js"></script>
     <script src="/static/js/core/shell.js"></script>
     <script src="/static/js/modules/cases.js"></script>
+    <script src="/static/js/modules/alerts.js"></script>
     <script src="/static/js/modules/misp.js"></script>
     <script src="/static/js/modules/assets.js"></script>
     <script src="/static/js/modules/rooms.js"></script>

@@ -297,13 +297,22 @@ def get_agent_memory_context(
         rel_ids = active_case.get("related_case_ids", [])
         parent_inc = active_case.get("parent_incident_id")
         rel_info = f", Liên kết: {rel_ids} (Incident cha: {parent_inc})" if (rel_ids or parent_inc) else ""
-        notes.append(
-            f"- [Case Memory] Case {active_case.get('id')} ({active_case.get('domain')}) hiện đã gom "
-            f"{active_case.get('alert_count', 1)} alerts, các mục tiêu: {victims or 'N/A'}, "
-            f"Verdict hiện tại: {active_case.get('verdict', 'UNKNOWN')}, Severity: {active_case.get('severity', 'LOW')}{rel_info}."
-        )
+        if active_case.get("domain") == "ENDPOINT" and not has_valid_src:
+            notes.append(
+                f"- [Case Memory] Case {active_case.get('id')} (ENDPOINT) hiện đã gom "
+                f"{active_case.get('alert_count', 1)} alerts trên mục tiêu {victims or 'N/A'}{rel_info}. "
+                f"Lưu ý: Đánh giá ĐỘC LẬP tệp/tiến trình hiện tại theo bằng chứng riêng, KHÔNG suy diễn từ verdict của tệp khác trên cùng máy."
+            )
+        else:
+            notes.append(
+                f"- [Case Memory] Case {active_case.get('id')} ({active_case.get('domain')}) hiện đã gom "
+                f"{active_case.get('alert_count', 1)} alerts, các mục tiêu: {victims or 'N/A'}, "
+                f"Verdict hiện tại: {active_case.get('verdict', 'UNKNOWN')}, Severity: {active_case.get('severity', 'LOW')}{rel_info}."
+            )
 
     # 4. Trí nhớ Lịch sử Sự cố (decisions) - tối đa 2 sự cố gần nhất khớp ngữ cảnh
+    from core.models import is_empty_file_hash
+
     matched_decisions = []
     for dec in list(STATE.get("decisions", [])):
         if not isinstance(dec, dict):
@@ -312,11 +321,16 @@ def get_agent_memory_context(
         if has_valid_src and dec.get("src_ip") == clean_src:
             is_match = True
         elif not has_valid_src:
-            if primary_hash and dec.get("primary_hash") == primary_hash:
+            if primary_hash and not is_empty_file_hash(primary_hash) and dec.get("primary_hash") == primary_hash:
                 is_match = True
             elif file_path and dec.get("file_path") == file_path and str(dec.get("agent_id", "")) == clean_agent:
                 is_match = True
-            elif clean_agent not in ["000", "unknown", "none", ""] and str(dec.get("agent_id", "")) == clean_agent:
+            elif (
+                not file_path
+                and not primary_hash
+                and clean_agent not in ["000", "unknown", "none", ""]
+                and str(dec.get("agent_id", "")) == clean_agent
+            ):
                 is_match = True
 
         if is_match:

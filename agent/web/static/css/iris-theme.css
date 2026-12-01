@@ -152,3 +152,89 @@ html.dark .iris-input {
 ::-webkit-scrollbar-thumb:hover {
     background: hsl(var(--muted-foreground) / 0.45);
 }
+
+/* Flat Canvas & Table Surface (IRIS Cases / Alerts Inspiration) */
+.iris-flat-surface {
+    background-color: hsl(var(--card));
+    color: hsl(var(--card-foreground));
+    border: 1px solid hsl(var(--border));
+    border-radius: 0.75rem;
+    overflow: hidden;
+}
+
+.iris-filter-strip {
+    background-color: hsl(var(--muted) / 0.3);
+    border-bottom: 1px solid hsl(var(--border));
+}
+
+.iris-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 0.75rem;
+}
+
+.iris-table thead th {
+    padding: 0.625rem 1rem;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: hsl(var(--muted-foreground));
+    background-color: hsl(var(--muted) / 0.28);
+    border-bottom: 1px solid hsl(var(--border));
+    white-space: nowrap;
+}
+
+.iris-table tbody tr {
+    border-bottom: 1px solid hsl(var(--border) / 0.65);
+    transition: background-color 120ms ease;
+    cursor: pointer;
+}
+
+.iris-table tbody tr:last-child {
+    border-bottom: none;
+}
+
+.iris-table tbody tr:hover {
+    background-color: hsl(var(--muted) / 0.42);
+}
+
+.iris-table tbody td {
+    padding: 0.75rem 1rem;
+    vertical-align: middle;
+}
+
+.iris-underline-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.7rem 0.9rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: hsl(var(--muted-foreground));
+    border-bottom: 2px solid transparent;
+    transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+    white-space: nowrap;
+}
+
+.iris-underline-tab:hover {
+    color: hsl(var(--foreground));
+    background-color: hsl(var(--muted) / 0.35);
+}
+
+.iris-underline-tab.active {
+    color: hsl(var(--foreground));
+    font-weight: 600;
+    border-bottom-color: hsl(var(--primary));
+}
+
+.iris-kv-grid {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 1rem;
+    row-gap: 0.55rem;
+    font-size: 0.75rem;
+    align-items: start;
+}

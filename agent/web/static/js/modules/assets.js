@@ -225,16 +225,9 @@ async function deleteAssetItem(assetId, assetName) {
 }
 
 function openCaseFromAsset(caseId) {
+    if (typeof openCaseDetail === 'function') {
+        openCaseDetail(caseId, 'summary');
+        return;
+    }
     switchView('cases');
-    const domainEl = document.getElementById('case-filter-domain');
-    const statusEl = document.getElementById('case-filter-status');
-    const cSearch = document.getElementById('case-search');
-    if (domainEl) domainEl.value = '';
-    if (statusEl) statusEl.value = '';
-    if (cSearch) cSearch.value = '';
-    expandedCaseIds.add(caseId);
-    renderCasesFromCache(true);
-    setTimeout(() => {
-        document.getElementById(`case-card-${caseId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 60);
 }

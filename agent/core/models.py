@@ -36,6 +36,19 @@ def normalize_hash(h: Any) -> Optional[str]:
         return clean
     return None
 
+
+EMPTY_FILE_HASHES = frozenset({
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",  # SHA256("")
+    "da39a3ee5e6b4b0d3255bfef95601890afd80709",                          # SHA1("")
+    "d41d8cd98f00b204e9800998ecf8427e",                                  # MD5("")
+})
+
+
+def is_empty_file_hash(h: Any) -> bool:
+    """Kiểm tra hash có phải mã băm chuẩn của tệp rỗng 0 byte hay không."""
+    norm = normalize_hash(h)
+    return bool(norm and norm in EMPTY_FILE_HASHES)
+
 @dataclass
 class AlertEvent:
     """
@@ -80,6 +93,6 @@ class AlertEvent:
             "event_type": self.event_type,
             "process_name": self.process_name,
             "process_id": self.process_id,
-            "full_log": (self.full_log or "")[:350]
+            "full_log": (self.full_log or "")[:2000]
         }
 
