@@ -66,8 +66,8 @@ function switchView(viewName, opts = {}) {
         const isAct = btn.getAttribute('data-view') === viewName;
         btn.classList.toggle('bg-slate-900', isAct);
         btn.classList.toggle('text-white', isAct);
-        btn.classList.toggle('dark:bg-blue-600/20', isAct);
-        btn.classList.toggle('dark:text-blue-400', isAct);
+        btn.classList.toggle('dark:bg-amber-500/15', isAct);
+        btn.classList.toggle('dark:text-amber-400', isAct);
         btn.classList.toggle('shadow-sm', isAct);
         btn.classList.toggle('text-sidebar-foreground', !isAct);
         btn.classList.toggle('hover:bg-sidebar-hover', !isAct);

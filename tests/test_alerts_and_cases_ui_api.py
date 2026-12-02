@@ -318,6 +318,98 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
         unversioned = re.findall(r"""(?:src|href)=["']/static/(?:js|css)/[^"'?]+["']""", html)
         self.assertEqual(unversioned, [])
 
+    def test_escalate_case_room_modal_and_atomic_room_creation(self):
+        try:
+            from web.routes import _render_index_html_with_asset_versions, add_contingency_room
+        except ImportError:
+            fake_fastapi = types.ModuleType("fastapi")
+
+            class _FakeRouter:
+                def _dec(self, *args, **kwargs):
+                    return lambda fn: fn
+
+                get = post = patch = delete = _dec
+
+            fake_fastapi.APIRouter = _FakeRouter
+            fake_fastapi.Body = lambda default=None: default
+            fake_resp = types.ModuleType("fastapi.responses")
+            fake_resp.HTMLResponse = object
+            with patch.dict(sys.modules, {"fastapi": fake_fastapi, "fastapi.responses": fake_resp}):
+                from web.routes import _render_index_html_with_asset_versions, add_contingency_room
+
+        html = _render_index_html_with_asset_versions()
+        for required_id in (
+            'id="modal-escalate-case-room"',
+            'id="escalate-mode-existing-btn"',
+            'id="escalate-mode-new-btn"',
+            'id="escalate-new-room-name"',
+        ):
+            self.assertIn(required_id, html)
+
+        ingested = ingest_alert_into_case(
+            {
+                "source": "Wazuh SIEM",
+                "rule_id": "100255",
+                "level": 12,
+                "title": "Lateral movement SMB",
+                "src_ip": "185.220.101.44",
+                "victim_ip": "192.168.1.50",
+            },
+            now_ts=1700000300.0,
+        )
+        case_id = ingested["case"]["id"]
+
+        created = add_contingency_room(
+            {
+                "name": f"War Room {case_id}",
+                "stage": "Containment",
+                "priority": "CRITICAL",
+                "case_ids": [case_id],
+            }
+        )
+        self.assertTrue(created["success"])
+        room = created["room"]
+        self.assertEqual(room["status"], "OPEN")
+        self.assertEqual(room["stage"], "Containment")
+        self.assertEqual(room["priority"], "CRITICAL")
+        self.assertIn(case_id, room["case_ids"])
+        self.assertTrue(any(r["id"] == room["id"] and case_id in r["case_ids"] for r in created["rooms"]))
+
+    def test_rooms_directory_uses_severity_tile_grid(self):
+        try:
+            from web.routes import _render_index_html_with_asset_versions
+        except ImportError:
+            fake_fastapi = types.ModuleType("fastapi")
+
+            class _FakeRouter:
+                def _dec(self, *args, **kwargs):
+                    return lambda fn: fn
+
+                get = post = patch = delete = _dec
+
+            fake_fastapi.APIRouter = _FakeRouter
+            fake_fastapi.Body = lambda default=None: default
+            fake_resp = types.ModuleType("fastapi.responses")
+            fake_resp.HTMLResponse = object
+            with patch.dict(sys.modules, {"fastapi": fake_fastapi, "fastapi.responses": fake_resp}):
+                from web.routes import _render_index_html_with_asset_versions
+
+        html = _render_index_html_with_asset_versions()
+        self.assertIn('id="rooms-active-grid"', html)
+        self.assertIn('id="rooms-archived-grid"', html)
+        self.assertNotIn('id="rooms-active-table-body"', html)
+
+        css_path = os.path.join(AGENT_DIR, "web", "static", "css", "iris-theme.css")
+        with open(css_path, "r", encoding="utf-8") as fh:
+            css_text = fh.read()
+        for cls_name in (
+            ".soc-room-tile-critical",
+            ".soc-room-tile-high",
+            ".soc-room-tile-medium",
+            ".soc-room-tile-low",
+        ):
+            self.assertIn(cls_name, css_text)
+
 
 if __name__ == "__main__":
     unittest.main()

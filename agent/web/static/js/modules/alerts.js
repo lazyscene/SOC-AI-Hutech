@@ -647,7 +647,7 @@ async function saveAlertNoteAndTags(alertId) {
 
 function _getSeverityLeftBorderClass(level) {
     const lvl = Number(level || 0);
-    if (lvl >= 12) return 'border-l-rose-500';
+    if (lvl >= 12) return 'border-l-red-500';
     if (lvl >= 10) return 'border-l-amber-500';
     if (lvl >= 7) return 'border-l-yellow-500';
     return 'border-l-blue-500';
@@ -678,7 +678,7 @@ function _syncAlertsCommandChrome(all, queueCounts, filters) {
 
     const splitBtn = document.getElementById('btn-alert-mode-split');
     const tableBtn = document.getElementById('btn-alert-mode-table');
-    const activeModeCls = 'inline-flex items-center justify-center h-7 w-7 rounded-md bg-slate-900 text-white dark:bg-blue-600 shadow-sm transition';
+    const activeModeCls = 'inline-flex items-center justify-center h-7 w-7 rounded-md bg-slate-900 text-white dark:bg-cyan-600 shadow-sm transition';
     const idleModeCls = 'inline-flex items-center justify-center h-7 w-7 rounded-md text-muted-foreground hover:text-foreground transition';
     if (splitBtn) splitBtn.className = alertViewMode === 'split' ? activeModeCls : idleModeCls;
     if (tableBtn) tableBtn.className = alertViewMode === 'table' ? activeModeCls : idleModeCls;
@@ -933,7 +933,7 @@ function _renderAlertsTableView(filtered, filters, force = false) {
                         <tr onclick="openAlertDetail('${escapeHtml(a.alert_id)}', { view: 'alerts' })">
                             <td class="min-w-[180px] max-w-[260px]">
                                 <div class="flex flex-wrap items-center gap-1">
-                                    <span class="font-mono font-semibold text-blue-600 dark:text-blue-400">${escapeHtml(a.alert_id)}</span>
+                                    <span class="font-mono font-semibold text-blue-600 dark:text-cyan-300">${escapeHtml(a.alert_id)}</span>
                                     <span class="px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border font-mono text-[10px]">Rule ${escapeHtml(a.rule_id || '?')}</span>
                                     ${noteIcon}
                                 </div>
@@ -1051,7 +1051,7 @@ function _renderAlertNoteEditorCardHtml(a, draft, rows = 4) {
 
             <div class="flex items-center justify-between gap-2">
                 <span class="text-[11px] text-muted-foreground">${a.updated_at ? `Cập nhật lần cuối: ${escapeHtml(a.updated_at)}` : 'Chưa có chỉnh sửa thủ công'}</span>
-                <button id="btn-save-alert-meta" type="button" onclick="saveAlertNoteAndTags('${escapeHtml(a.alert_id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold transition disabled:opacity-50">
+                <button id="btn-save-alert-meta" type="button" onclick="saveAlertNoteAndTags('${escapeHtml(a.alert_id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition disabled:opacity-50">
                     ${renderIcon('save', 'w-3.5 h-3.5')}
                     <span>Lưu thông tin</span>
                 </button>
@@ -1180,7 +1180,7 @@ function _renderAlertDetailWorkspace(found, allAlerts, targetEl, force = false) 
         .slice(0, 6)
         .map(s => `
             <button type="button" onclick="selectAlertInQueue('${escapeHtml(s.alert_id)}')" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-[11px] font-mono text-foreground transition">
-                <span class="text-blue-600 dark:text-blue-400 font-semibold">${escapeHtml(s.alert_id)}</span>
+                <span class="text-blue-600 dark:text-cyan-300 font-semibold">${escapeHtml(s.alert_id)}</span>
                 <span class="text-muted-foreground max-w-[180px] truncate">${escapeHtml(s.title || '')}</span>
             </button>
         `).join('');
@@ -1344,8 +1344,8 @@ function _renderAlertDetailWorkspace(found, allAlerts, targetEl, force = false) 
             <div class="rounded-lg border border-border bg-card p-4 space-y-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="inline-flex items-center rounded-lg border border-border bg-muted/30 p-0.5 text-xs">
-                        <button type="button" onclick="setAlertRawMode('raw')" class="px-2.5 py-1 rounded-md ${alertRawMode === 'raw' ? 'bg-slate-900 text-white dark:bg-blue-600 font-semibold' : 'text-muted-foreground hover:text-foreground'} transition">Raw Log</button>
-                        <button type="button" onclick="setAlertRawMode('json')" class="px-2.5 py-1 rounded-md ${alertRawMode === 'json' ? 'bg-slate-900 text-white dark:bg-blue-600 font-semibold' : 'text-muted-foreground hover:text-foreground'} transition">JSON Event</button>
+                        <button type="button" onclick="setAlertRawMode('raw')" class="px-2.5 py-1 rounded-md ${alertRawMode === 'raw' ? 'bg-slate-900 text-white dark:bg-cyan-600 font-semibold' : 'text-muted-foreground hover:text-foreground'} transition">Raw Log</button>
+                        <button type="button" onclick="setAlertRawMode('json')" class="px-2.5 py-1 rounded-md ${alertRawMode === 'json' ? 'bg-slate-900 text-white dark:bg-cyan-600 font-semibold' : 'text-muted-foreground hover:text-foreground'} transition">JSON Event</button>
                     </div>
                     <button type="button" onclick="copyRegisteredValue('${activeRawCopyKey}', this)" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-xs text-foreground transition">
                         ${renderIcon('copy', 'w-3 h-3')}
@@ -1380,7 +1380,7 @@ function _renderAlertDetailWorkspace(found, allAlerts, targetEl, force = false) 
                     <button type="button" onclick="filterAlertsByRegisteredKey('${fltKey}')" class="w-full text-left rounded-lg border border-border/80 bg-card hover:bg-muted/60 px-2.5 py-2 transition group">
                         <div class="flex items-center justify-between gap-2 text-[10px]">
                             <span class="uppercase tracking-wider text-muted-foreground font-semibold">${escapeHtml(sb.label)}</span>
-                            <span class="font-mono font-semibold text-blue-600 dark:text-blue-400 group-hover:underline">+${sb.count} alerts · ${sb.caseCount} cases</span>
+                            <span class="font-mono font-semibold text-blue-600 dark:text-cyan-300 group-hover:underline">+${sb.count} alerts · ${sb.caseCount} cases</span>
                         </div>
                         <div class="font-mono text-[11px] text-foreground truncate mt-0.5" title="${escapeHtml(sb.value)}">${escapeHtml(sb.value)}</div>
                     </button>
@@ -1408,7 +1408,7 @@ function _renderAlertDetailWorkspace(found, allAlerts, targetEl, force = false) 
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-2 text-xs font-mono text-muted-foreground min-w-0">
                     <span class="px-2 py-0.5 rounded-md font-sans text-[11px] font-bold border ${lvlMeta.chipClass}">${escapeHtml(lvlMeta.tier)} · Lv.${Number(a.level || 0)}</span>
-                    <button type="button" onclick="copyRegisteredValue('${alertIdCopyKey}', this)" class="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:underline" title="Copy Alert ID">
+                    <button type="button" onclick="copyRegisteredValue('${alertIdCopyKey}', this)" class="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-cyan-300 hover:underline" title="Copy Alert ID">
                         <span>#${escapeHtml(a.alert_id)}</span>
                     </button>
                     <span>|</span>
@@ -1419,7 +1419,7 @@ function _renderAlertDetailWorkspace(found, allAlerts, targetEl, force = false) 
 
                 <div class="flex flex-wrap items-center gap-2">
                     ${quickNavHtml}
-                    <button type="button" onclick="openCaseDetail('${escapeHtml(c.id)}', 'alerts')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold transition">
+                    <button type="button" onclick="openCaseDetail('${escapeHtml(c.id)}', 'alerts')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition">
                         ${renderIcon('layers', 'w-3.5 h-3.5')}
                         <span>Mở ${escapeHtml(c.id)}</span>
                     </button>

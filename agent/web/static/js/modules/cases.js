@@ -59,9 +59,17 @@ function setCasePage(page) {
     renderCasesFromCache(true);
 }
 
-function _getRoomForCase(caseId) {
+function _getOpenRoomsForCase(caseId) {
     const rooms = cachedRoomsData || [];
-    return rooms.find(r => Array.isArray(r.case_ids) && r.case_ids.includes(caseId)) || null;
+    return rooms.filter(
+        r => String(r.status || 'OPEN').toUpperCase() !== 'ARCHIVED'
+            && Array.isArray(r.case_ids)
+            && r.case_ids.includes(caseId)
+    );
+}
+
+function _getRoomForCase(caseId) {
+    return _getOpenRoomsForCase(caseId)[0] || null;
 }
 
 function openRoomForCase(roomId) {
@@ -574,7 +582,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
 
     const alerts = (c.incident_alerts || []).slice();
     const matchingDecisions = (cachedTacticalDecisions || []).filter(d => d.case_id === c.id || (Array.isArray(d.linked_case_ids) && d.linked_case_ids.includes(c.id)));
-    const attachedRoom = _getRoomForCase(c.id);
+    const attachedRooms = _getOpenRoomsForCase(c.id);
     const { matched: matchedAssets, extraIps } = _collectCaseAssets(c);
     const iocRows = _collectCaseIocs(c);
 
@@ -591,7 +599,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
         alerts: alerts.map(a => `${a.alert_id}:${a.triage_status}:${a.note || ''}:${(a.tags || []).join(',')}`),
         graph: c.attack_graph ? `${c.attack_graph.generated_at}:${c.attack_graph.generated_at_alert_count}` : '',
         rel: (c.related_case_ids || []).join(','),
-        room: attachedRoom ? attachedRoom.id : '',
+        rooms: attachedRooms.map(r => `${r.id}:${r.name || ''}:${r.status || ''}`).join(','),
         decCount: matchingDecisions.length,
         assetCount: matchedAssets.length
     });
@@ -603,9 +611,12 @@ function renderCaseDetail(c, parentIncidents, force = false) {
     if (topTitle && activeView === 'cases') topTitle.textContent = `Cases / ${c.id}`;
 
     const isClosed = c.status === 'CLOSED';
-    const roomBtnHtml = attachedRoom
-        ? `<button type="button" onclick="openRoomForCase('${escapeHtml(attachedRoom.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-medium transition">${renderIcon('siren', 'w-3.5 h-3.5')}<span>Mở ${escapeHtml(attachedRoom.id)}</span></button>`
-        : `<button type="button" onclick="sendCaseToCurrentRoom('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition">${renderIcon('siren', 'w-3.5 h-3.5')}<span>Đưa vào Room</span></button>`;
+    const roomBtnHtml = attachedRooms.length > 0
+        ? [
+            ...attachedRooms.map(r => `<button type="button" onclick="openRoomForCase('${escapeHtml(r.id)}')" title="${escapeHtml(r.name || r.id)}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-medium transition">${renderIcon('siren', 'w-3.5 h-3.5')}<span>Mở ${escapeHtml(r.id)}</span></button>`),
+            `<button type="button" onclick="openEscalateCaseModal('${escapeHtml(c.id)}')" title="Đưa Case này vào Room khác hoặc tạo Room mới" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition">${renderIcon('plus', 'w-3.5 h-3.5')}<span>Room khác</span></button>`
+        ].join('')
+        : `<button type="button" onclick="openEscalateCaseModal('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition">${renderIcon('siren', 'w-3.5 h-3.5')}<span>Đưa vào Room</span></button>`;
 
     const statusActionBtn = isClosed
         ? `<button type="button" onclick="changeCaseStatus('${escapeHtml(c.id)}', 'OPEN')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">${renderIcon('unlock', 'w-3.5 h-3.5')}<span>Mở lại Case</span></button>`
@@ -787,7 +798,7 @@ function _renderCaseSummaryTab(c, existingDraft) {
                     <textarea id="case-analyst-note-input" rows="8" oninput="onCaseNoteInput('${escapeHtml(c.id)}', this.value)" placeholder="Ghi chú nhận định điều tra, giả thuyết tấn công, bàn giao ca trực..." class="iris-input w-full px-3 py-2 text-xs leading-relaxed">${escapeHtml(draftText)}</textarea>
                     <div class="flex items-center justify-between gap-2">
                         <span class="text-[11px] text-muted-foreground">Lưu bền vững vào hồ sơ Case</span>
-                        <button id="btn-save-case-note" type="button" onclick="saveCaseAnalystNote('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold transition disabled:opacity-50">
+                        <button id="btn-save-case-note" type="button" onclick="saveCaseAnalystNote('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition disabled:opacity-50">
                             ${renderIcon('save', 'w-3.5 h-3.5')}
                             <span>Lưu ghi chú</span>
                         </button>
@@ -825,7 +836,7 @@ function _renderCaseAlertsTab(c, alerts) {
             <tr onclick="openAlertDetail('${escapeHtml(fallbackId)}', { view: 'cases', caseId: '${escapeHtml(c.id)}', tab: 'alerts' })">
                 <td class="min-w-[260px]">
                     <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="font-mono font-semibold text-blue-600 dark:text-blue-400">${escapeHtml(fallbackId)}</span>
+                        <span class="font-mono font-semibold text-blue-600 dark:text-cyan-300">${escapeHtml(fallbackId)}</span>
                         <span class="px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border font-mono text-[10px]">Rule ${escapeHtml(a.rule_id || '?')}</span>
                         ${noteIcon}
                     </div>
@@ -1081,7 +1092,7 @@ function _renderCaseTimelineTab(c, alerts, matchingDecisions) {
 
     const rowsHtml = events.map(ev => {
         const jumpHtml = ev.alertId
-            ? `<button type="button" onclick="openAlertDetail('${escapeHtml(ev.alertId)}', { view: 'cases', caseId: '${escapeHtml(c.id)}', tab: 'timeline' })" class="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline">Xem Alert</button>`
+            ? `<button type="button" onclick="openAlertDetail('${escapeHtml(ev.alertId)}', { view: 'cases', caseId: '${escapeHtml(c.id)}', tab: 'timeline' })" class="text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline">Xem Alert</button>`
             : (ev.decisionId
                 ? `<button type="button" onclick="openDecisionInRoom('${escapeHtml(ev.decisionId)}', '${escapeHtml(ev.roomId)}', '${escapeHtml(c.id)}')" class="text-[11px] font-medium text-amber-600 dark:text-amber-300 hover:underline">Xem trong Room</button>`
                 : '');

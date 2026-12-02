@@ -96,7 +96,7 @@ function renderDashboardStreamAndVerdicts(data) {
                 stBlockedEl.textContent = 'Chưa có';
             } else {
                 const items = [
-                    ...blockedIps.map(ip => `<span class="inline-flex items-center gap-1">${renderIcon('flame', 'w-3 h-3 text-rose-500')}<span>pfSense: ${escapeHtml(ip)}</span></span>`),
+                    ...blockedIps.map(ip => `<span class="inline-flex items-center gap-1">${renderIcon('flame', 'w-3 h-3 text-red-500')}<span>pfSense: ${escapeHtml(ip)}</span></span>`),
                     ...epActions.map(a => `<span class="inline-flex items-center gap-1">${renderIcon('shield', 'w-3 h-3 text-amber-500')}<span>${escapeHtml(a)}</span></span>`),
                     ...(grdBlocks > 0 ? [`<span class="inline-flex items-center gap-1">${renderIcon('shield-alert', 'w-3 h-3 text-emerald-500')}<span>Safety Gate: đã chặn ${grdBlocks} lệnh</span></span>`] : []),
                 ];
@@ -120,8 +120,8 @@ function renderDashboardStreamAndVerdicts(data) {
                     else if (s.type === 'THOUGHT') tagColor = 'text-purple-700 dark:text-purple-400';
                     else if (s.type === 'TOOL') tagColor = 'text-indigo-700 dark:text-indigo-400 font-semibold';
                     else if (s.type === 'SAFETY') tagColor = 'text-emerald-700 dark:text-emerald-400 font-bold';
-                    else if (s.type === 'VERDICT') tagColor = 'text-rose-700 dark:text-rose-400 font-bold';
-                    else if (s.type === 'ERROR') tagColor = 'text-red-600 dark:text-red-400 font-bold';
+                    else if (s.type === 'VERDICT') tagColor = 'text-rose-700 dark:text-[#ff525c] font-bold';
+                    else if (s.type === 'ERROR') tagColor = 'text-red-600 dark:text-[#ff525c] font-bold';
 
                     return `<div class="border-b border-border/60 pb-1 leading-relaxed text-foreground/90">
                         <span class="text-muted-foreground">[${escapeHtml(s.time)}]</span>
@@ -153,8 +153,8 @@ function renderDashboardStreamAndVerdicts(data) {
             let verdictBadge = '<span class="text-[11px] px-2.5 py-0.5 rounded-full font-mono font-bold bg-muted text-muted-foreground border border-border">UNKNOWN</span>';
 
             if (d.verdict === 'TRUE POSITIVE') {
-                borderClass = 'border-l-rose-500';
-                verdictBadge = '<span class="text-[11px] px-2.5 py-0.5 rounded-full font-mono font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">TRUE POSITIVE</span>';
+                borderClass = 'border-l-red-500';
+                verdictBadge = '<span class="text-[11px] px-2.5 py-0.5 rounded-full font-mono font-bold bg-rose-500/15 text-rose-700 border border-rose-500/30 dark:bg-red-600/85 dark:text-white dark:border-red-400/80">TRUE POSITIVE</span>';
             } else if (d.verdict === 'FALSE POSITIVE') {
                 borderClass = 'border-l-emerald-500';
                 verdictBadge = '<span class="text-[11px] px-2.5 py-0.5 rounded-full font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">FALSE POSITIVE</span>';

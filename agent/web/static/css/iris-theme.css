@@ -24,26 +24,26 @@
 }
 
 html.dark {
-    --background: 220 30% 6%;
-    --foreground: 216 24% 92%;
-    --muted: 223 24% 13%;
-    --muted-foreground: 218 14% 58%;
-    --card: 224 29% 10%;
-    --card-foreground: 216 24% 92%;
-    --border: 224 24% 18%;
-    --input: 224 24% 20%;
-    --primary: 217 91% 60%;
-    --primary-foreground: 222 47% 11%;
-    --secondary: 224 24% 14%;
-    --secondary-foreground: 216 24% 92%;
-    --accent: 223 30% 17%;
-    --accent-foreground: 213 94% 68%;
-    --sidebar: 223 32% 9%;
-    --sidebar-foreground: 218 15% 70%;
-    --sidebar-border: 224 24% 16%;
-    --sidebar-hover: 224 26% 14%;
-    --topbar-bg: 223 31% 11%;
-    --warroom-tint: linear-gradient(90deg, rgba(244, 63, 94, 0.12) 0%, rgba(245, 158, 11, 0.08) 55%, rgba(18, 22, 33, 0) 100%);
+    --background: 210 18% 18%;
+    --foreground: 207 20% 93%;
+    --muted: 209 17% 23%;
+    --muted-foreground: 207 20% 72%;
+    --card: 209 16% 28%;
+    --card-foreground: 207 20% 93%;
+    --border: 209 15% 36%;
+    --input: 209 15% 40%;
+    --primary: 188 62% 62%;
+    --primary-foreground: 208 24% 12%;
+    --secondary: 209 17% 23%;
+    --secondary-foreground: 207 20% 93%;
+    --accent: 196 30% 24%;
+    --accent-foreground: 188 70% 72%;
+    --sidebar: 209 18% 16%;
+    --sidebar-foreground: 207 18% 72%;
+    --sidebar-border: 209 16% 24%;
+    --sidebar-hover: 209 16% 21%;
+    --topbar-bg: 208 22% 12%;
+    --warroom-tint: linear-gradient(90deg, rgba(229, 36, 55, 0.22) 0%, rgba(245, 165, 53, 0.12) 55%, rgba(60, 72, 83, 0) 100%);
 }
 
 body {
@@ -79,7 +79,7 @@ code, pre, .font-mono, .iris-kbd {
 }
 
 html.dark .iris-panel {
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.02);
+    box-shadow: 0 2px 6px rgba(15, 22, 29, 0.28);
 }
 
 .iris-subcard {
@@ -89,7 +89,7 @@ html.dark .iris-panel {
 }
 
 html.dark .iris-subcard {
-    background-color: rgba(11, 14, 20, 0.65);
+    background-color: hsl(209 17% 23%);
 }
 
 .iris-input {
@@ -101,7 +101,7 @@ html.dark .iris-subcard {
 }
 
 html.dark .iris-input {
-    background-color: #0b0e14;
+    background-color: #1c252d;
 }
 
 .iris-input:focus {
@@ -113,6 +113,11 @@ html.dark .iris-input {
 .iris-topbar {
     background-color: hsl(var(--topbar-bg));
     border-bottom: 1px solid hsl(var(--border));
+}
+
+html.dark .iris-topbar {
+    border-bottom-color: #11171c;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .iris-warroom-header {
@@ -314,6 +319,40 @@ html.dark .iris-input {
     background-color: hsl(var(--accent));
 }
 
+html.dark .iris-filter-strip {
+    background-color: hsl(209 17% 23%);
+}
+
+html.dark .iris-table thead th {
+    background-color: hsl(209 17% 22%);
+}
+
+html.dark .iris-alert-queue-item.selected,
+html.dark .iris-list-item.selected {
+    background-color: hsl(196 30% 24%);
+}
+
+/* Dark Mode Vivid Crimson Accents */
+html.dark .iris-danger-text {
+    color: #ff4d57;
+}
+
+html.dark .iris-danger-solid {
+    background-color: #dc2626;
+    border-color: #f87171;
+    color: #ffffff;
+}
+
+html.dark .iris-danger-tint {
+    background-color: rgba(220, 38, 38, 0.32);
+    border-color: rgba(239, 68, 68, 0.7);
+    color: #fee2e2;
+}
+
+html.dark .border-l-rose-500 {
+    border-left-color: #ef233c !important;
+}
+
 .iris-queue-tab {
     display: inline-flex;
     align-items: center;
@@ -352,4 +391,155 @@ html.dark .iris-input {
     border: 1px solid hsl(var(--border));
     background-color: hsl(var(--muted) / 0.5);
     color: hsl(var(--muted-foreground));
+}
+
+/* Contingency Rooms Directory Severity Tiles */
+.soc-rooms-grid-bed {
+    background-color: hsl(var(--muted) / 0.25);
+}
+
+html.dark .soc-rooms-grid-bed {
+    background-color: hsl(210 18% 19%);
+}
+
+.soc-room-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    border-radius: 0.75rem;
+    border: 1px solid transparent;
+    border-top-width: 3px;
+    padding: 1rem;
+    text-align: left;
+    cursor: pointer;
+    transition: transform 150ms ease, box-shadow 150ms ease, border-color 150ms ease, filter 150ms ease;
+}
+
+.soc-room-tile:hover {
+    transform: translateY(-2px);
+}
+
+.soc-room-tile:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+}
+
+.soc-room-tile-stat {
+    background-color: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 0.5rem;
+}
+
+html.dark .soc-room-tile-stat {
+    background-color: rgba(15, 23, 30, 0.36);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.soc-room-tile-critical {
+    background: linear-gradient(155deg, #ffe4e6 0%, #fff1f2 100%);
+    border-color: #fda4af;
+    border-top-color: #dc2626;
+}
+
+.soc-room-tile-critical:hover {
+    border-color: #f43f5e;
+    box-shadow: 0 8px 20px rgba(220, 38, 38, 0.14);
+}
+
+html.dark .soc-room-tile-critical {
+    background: linear-gradient(155deg, rgba(220, 38, 38, 0.44) 0%, rgba(153, 27, 27, 0.34) 100%), #312126;
+    border-color: rgba(248, 113, 113, 0.56);
+    border-top-color: #ef233c;
+}
+
+html.dark .soc-room-tile-critical:hover {
+    border-color: rgba(255, 77, 87, 0.92);
+    box-shadow: 0 8px 22px rgba(220, 38, 38, 0.28);
+}
+
+.soc-room-tile-high {
+    background: linear-gradient(155deg, #fef3c7 0%, #fffbeb 100%);
+    border-color: #fcd34d;
+    border-top-color: #d97706;
+}
+
+.soc-room-tile-high:hover {
+    border-color: #d97706;
+    box-shadow: 0 8px 20px rgba(217, 119, 6, 0.14);
+}
+
+html.dark .soc-room-tile-high {
+    background: linear-gradient(155deg, rgba(217, 119, 6, 0.40) 0%, rgba(146, 64, 14, 0.30) 100%), #332c22;
+    border-color: rgba(251, 191, 36, 0.52);
+    border-top-color: #f59e0b;
+}
+
+html.dark .soc-room-tile-high:hover {
+    border-color: rgba(245, 158, 11, 0.90);
+    box-shadow: 0 8px 22px rgba(217, 119, 6, 0.24);
+}
+
+.soc-room-tile-medium {
+    background: linear-gradient(155deg, #fef9c3 0%, #fefce8 100%);
+    border-color: #fde047;
+    border-top-color: #ca8a04;
+}
+
+.soc-room-tile-medium:hover {
+    border-color: #ca8a04;
+    box-shadow: 0 8px 20px rgba(202, 138, 4, 0.13);
+}
+
+html.dark .soc-room-tile-medium {
+    background: linear-gradient(155deg, rgba(202, 138, 4, 0.32) 0%, rgba(133, 77, 14, 0.24) 100%), #323224;
+    border-color: rgba(250, 204, 21, 0.46);
+    border-top-color: #eab308;
+}
+
+html.dark .soc-room-tile-medium:hover {
+    border-color: rgba(250, 204, 21, 0.85);
+    box-shadow: 0 8px 22px rgba(202, 138, 4, 0.20);
+}
+
+.soc-room-tile-low {
+    background: linear-gradient(155deg, #e0f2fe 0%, #f0f9ff 100%);
+    border-color: #7dd3fc;
+    border-top-color: #0284c7;
+}
+
+.soc-room-tile-low:hover {
+    border-color: #0284c7;
+    box-shadow: 0 8px 20px rgba(2, 132, 199, 0.13);
+}
+
+html.dark .soc-room-tile-low {
+    background: linear-gradient(155deg, rgba(14, 165, 233, 0.30) 0%, rgba(3, 105, 161, 0.24) 100%), #24333f;
+    border-color: rgba(56, 189, 248, 0.46);
+    border-top-color: #38bdf8;
+}
+
+html.dark .soc-room-tile-low:hover {
+    border-color: rgba(56, 189, 248, 0.85);
+    box-shadow: 0 8px 22px rgba(14, 165, 233, 0.22);
+}
+
+.soc-room-tile.soc-room-tile-archived {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    opacity: 0.82;
+}
+
+.soc-room-tile.soc-room-tile-archived:hover {
+    opacity: 1;
+}
+
+html.dark .soc-room-tile.soc-room-tile-archived {
+    background: #2a343d;
+    border-color: rgba(148, 163, 184, 0.32);
+    opacity: 0.80;
+}
+
+html.dark .soc-room-tile.soc-room-tile-archived:hover {
+    opacity: 1;
 }

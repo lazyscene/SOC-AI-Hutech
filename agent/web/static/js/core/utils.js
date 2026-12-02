@@ -101,7 +101,7 @@ function _fallbackCopyText(str) {
 
 function getSeverityChipClass(sev) {
     const s = String(sev || 'LOW').toUpperCase();
-    if (s === 'CRITICAL') return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+    if (s === 'CRITICAL') return 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:bg-red-600/85 dark:text-white dark:border-red-400/80';
     if (s === 'HIGH') return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
     if (s === 'MEDIUM') return 'bg-yellow-500/15 text-yellow-700 dark:text-yellow-300 border-yellow-500/30';
     return 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/25';
@@ -114,8 +114,8 @@ function getLevelMeta(level) {
             label: `Critical · Lv.${lvl}`,
             shortLabel: `Lv.${lvl}`,
             tier: 'CRITICAL',
-            chipClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
-            tileClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30',
+            chipClass: 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:bg-red-600/85 dark:text-white dark:border-red-400/80',
+            tileClass: 'bg-rose-500/15 text-rose-600 border-rose-500/30 dark:bg-red-600/30 dark:text-[#ff4d57] dark:border-red-500/60',
         };
     }
     if (lvl >= 10) {
@@ -147,7 +147,7 @@ function getLevelMeta(level) {
 
 function getVerdictChipClass(verdict) {
     const v = String(verdict || 'UNKNOWN').toUpperCase();
-    if (v === 'TRUE POSITIVE') return 'bg-rose-600/15 text-rose-700 dark:text-rose-200 border-rose-500/30';
+    if (v === 'TRUE POSITIVE') return 'bg-rose-600/15 text-rose-700 border-rose-500/30 dark:bg-red-600/85 dark:text-white dark:border-red-400/80';
     if (v === 'SUSPICIOUS') return 'bg-amber-500/15 text-amber-700 dark:text-amber-200 border-amber-500/30';
     if (v === 'FALSE POSITIVE') return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border-emerald-500/30';
     return 'bg-muted text-muted-foreground border-border';
@@ -166,7 +166,7 @@ function getTriageStatusMeta(status) {
         return {
             value: 'CONFIRMED_TP',
             label: 'Confirmed TP',
-            chipClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+            chipClass: 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:bg-red-600/85 dark:text-white dark:border-red-400/80',
         };
     }
     if (st === 'FALSE_POSITIVE') {

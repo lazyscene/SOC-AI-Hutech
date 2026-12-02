@@ -2,6 +2,10 @@
 
 let highlightedDecisionId = '';
 let pendingRevertDecisionId = '';
+let escalateModalCaseId = '';
+let escalateModalMode = 'existing';
+let escalateModalSelectedRoomId = '';
+let escalateModalSubmitting = false;
 
 // -------------------- NAVIGATION & DIRECTORY --------------------
 
@@ -107,6 +111,323 @@ function closeCreateRoomModal() {
     document.getElementById('modal-create-room')?.classList.add('hidden');
 }
 
+function _setEscalateRoomError(msg = '') {
+    const errEl = document.getElementById('escalate-room-error');
+    if (!errEl) return;
+    if (msg) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+    } else {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+    }
+}
+
+function _updateEscalateSubmitButton() {
+    const btn = document.getElementById('escalate-room-submit-btn');
+    if (!btn) return;
+    if (escalateModalSubmitting) {
+        btn.disabled = true;
+        btn.innerHTML = `${renderIcon('loader-2', 'w-3.5 h-3.5 animate-spin')}<span>Đang xử lý...</span>`;
+        return;
+    }
+    if (escalateModalMode === 'new') {
+        btn.disabled = false;
+        btn.innerHTML = `${renderIcon('plus', 'w-3.5 h-3.5')}<span>Tạo Room mới &amp; đưa Case vào</span>`;
+        return;
+    }
+    const hasRoom = Boolean(escalateModalSelectedRoomId);
+    btn.disabled = !hasRoom;
+    btn.innerHTML = hasRoom
+        ? `${renderIcon('siren', 'w-3.5 h-3.5')}<span>Đưa vào ${escapeHtml(escalateModalSelectedRoomId)}</span>`
+        : `${renderIcon('siren', 'w-3.5 h-3.5')}<span>Chọn một Room để tiếp tục</span>`;
+}
+
+function setEscalateRoomMode(mode) {
+    escalateModalMode = mode === 'new' ? 'new' : 'existing';
+    const existingBtn = document.getElementById('escalate-mode-existing-btn');
+    const newBtn = document.getElementById('escalate-mode-new-btn');
+    const existingPane = document.getElementById('escalate-pane-existing');
+    const newPane = document.getElementById('escalate-pane-new');
+
+    const activeCls = 'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition bg-card text-foreground shadow-sm font-semibold border border-border/80';
+    const inactiveCls = 'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition text-muted-foreground hover:text-foreground border border-transparent';
+
+    if (existingBtn) existingBtn.className = escalateModalMode === 'existing' ? activeCls : inactiveCls;
+    if (newBtn) newBtn.className = escalateModalMode === 'new' ? activeCls : inactiveCls;
+    if (existingPane) existingPane.classList.toggle('hidden', escalateModalMode !== 'existing');
+    if (newPane) newPane.classList.toggle('hidden', escalateModalMode !== 'new');
+
+    _setEscalateRoomError('');
+    _updateEscalateSubmitButton();
+    if (escalateModalMode === 'new') {
+        setTimeout(() => {
+            const nameEl = document.getElementById('escalate-new-room-name');
+            if (nameEl) {
+                nameEl.focus();
+                nameEl.select();
+            }
+        }, 30);
+    }
+}
+
+function selectEscalateTargetRoom(roomId) {
+    escalateModalSelectedRoomId = roomId || '';
+    _setEscalateRoomError('');
+    renderEscalateRoomList();
+    _updateEscalateSubmitButton();
+}
+
+function renderEscalateRoomList() {
+    const listEl = document.getElementById('escalate-room-list');
+    const countEl = document.getElementById('escalate-existing-count');
+    if (!listEl) return;
+
+    const searchQ = (document.getElementById('escalate-room-search')?.value || '').trim().toLowerCase();
+    const openRooms = (cachedRoomsData || []).filter(r => String(r.status || 'OPEN').toUpperCase() !== 'ARCHIVED');
+    const allSelectable = openRooms.filter(r => !(Array.isArray(r.case_ids) && r.case_ids.includes(escalateModalCaseId)));
+    if (countEl) countEl.textContent = String(allSelectable.length);
+
+    if (escalateModalSelectedRoomId && !allSelectable.some(r => r.id === escalateModalSelectedRoomId)) {
+        escalateModalSelectedRoomId = '';
+    }
+
+    const matchesSearch = (r) => {
+        if (!searchQ) return true;
+        const hay = `${r.id || ''} ${r.name || ''} ${r.stage || ''} ${r.priority || ''}`.toLowerCase();
+        return hay.includes(searchQ);
+    };
+
+    const selectable = allSelectable.filter(matchesSearch);
+    const alreadyIn = openRooms.filter(r => Array.isArray(r.case_ids) && r.case_ids.includes(escalateModalCaseId) && matchesSearch(r));
+
+    const parts = [];
+    if (selectable.length > 0) {
+        parts.push(selectable.map(r => {
+            const selected = r.id === escalateModalSelectedRoomId;
+            const caseCount = Array.isArray(r.case_ids) ? r.case_ids.length : 0;
+            const cardCls = selected
+                ? 'border-cyan-500/80 bg-cyan-500/10 ring-1 ring-cyan-500/30'
+                : 'border-border/80 bg-card hover:bg-muted/60';
+            const radioHtml = selected
+                ? '<span class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-cyan-500 bg-cyan-500"><span class="h-1.5 w-1.5 rounded-full bg-white"></span></span>'
+                : '<span class="flex h-4 w-4 shrink-0 rounded-full border border-muted-foreground/50 bg-background"></span>';
+
+            return `
+                <button type="button" onclick="selectEscalateTargetRoom('${escapeHtml(r.id)}')" class="w-full text-left rounded-lg border px-3 py-2.5 transition flex items-start gap-2.5 ${cardCls}">
+                    <span class="mt-0.5">${radioHtml}</span>
+                    <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
+                            <span class="font-mono text-[11px] font-bold text-foreground">${escapeHtml(r.id)}</span>
+                            <div class="flex flex-wrap items-center gap-1">
+                                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${getSeverityChipClass(r.priority || 'HIGH')}">${escapeHtml(r.priority || 'HIGH')}</span>
+                                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted text-muted-foreground border border-border/70">${escapeHtml(r.stage || 'Containment')}</span>
+                            </div>
+                        </div>
+                        <div class="mt-1 text-xs font-medium text-foreground/95 line-clamp-1">${escapeHtml(r.name || r.id)}</div>
+                        <div class="mt-0.5 text-[10px] font-mono text-muted-foreground">${caseCount} Case đang gắn</div>
+                    </div>
+                </button>
+            `;
+        }).join(''));
+    } else {
+        const emptyTitle = allSelectable.length === 0
+            ? 'Không có phòng tác chiến nào đang mở khả dụng cho Case này.'
+            : 'Không tìm thấy phòng phù hợp với từ khóa lọc.';
+        parts.push(`
+            <div class="rounded-lg border border-dashed border-border px-3 py-5 text-center space-y-2">
+                <p class="text-[11px] text-muted-foreground">${escapeHtml(emptyTitle)}</p>
+                <button type="button" onclick="setEscalateRoomMode('new')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold transition">
+                    ${renderIcon('plus', 'w-3.5 h-3.5')}
+                    <span>Tạo Room mới cho Case này</span>
+                </button>
+            </div>
+        `);
+    }
+
+    if (alreadyIn.length > 0) {
+        parts.push(`
+            <div class="pt-2 border-t border-border/70 space-y-1.5">
+                <div class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Đã gắn vào phòng này</div>
+                ${alreadyIn.map(r => `
+                    <div class="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2">
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-1.5">
+                                <span class="font-mono text-[11px] font-semibold text-foreground">${escapeHtml(r.id)}</span>
+                                <span class="text-[10px] font-mono text-muted-foreground">${escapeHtml(r.stage || 'Containment')}</span>
+                            </div>
+                            <div class="text-[11px] text-muted-foreground truncate">${escapeHtml(r.name || '')}</div>
+                        </div>
+                        <button type="button" onclick="closeEscalateCaseModal(); openRoomForCase('${escapeHtml(r.id)}')" class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[11px] font-medium transition">
+                            ${renderIcon('external-link', 'w-3 h-3')}
+                            <span>Mở phòng</span>
+                        </button>
+                    </div>
+                `).join('')}
+            </div>
+        `);
+    }
+
+    listEl.innerHTML = parts.join('');
+    _updateEscalateSubmitButton();
+}
+
+async function openEscalateCaseModal(caseId) {
+    if (!caseId) return;
+    const modal = document.getElementById('modal-escalate-case-room');
+    if (!modal) return;
+
+    try {
+        const res = await fetch('/api/rooms');
+        const data = await res.json();
+        if (Array.isArray(data?.rooms)) cachedRoomsData = data.rooms;
+        if (Array.isArray(data?.decisions)) cachedTacticalDecisions = data.decisions;
+    } catch (e) {}
+
+    const caseObj = (cachedCasesData?.cases || []).find(c => c.id === caseId);
+    escalateModalCaseId = caseId;
+    escalateModalSubmitting = false;
+
+    const hiddenIdEl = document.getElementById('escalate-case-id');
+    if (hiddenIdEl) hiddenIdEl.value = caseId;
+
+    const searchEl = document.getElementById('escalate-room-search');
+    if (searchEl) searchEl.value = '';
+    _setEscalateRoomError('');
+
+    const ctxEl = document.getElementById('escalate-case-context');
+    if (ctxEl) {
+        const sev = String(caseObj?.severity || 'HIGH').toUpperCase();
+        const domain = String(caseObj?.domain || 'CASE').toUpperCase();
+        const domainShort = domain === 'NETWORK' ? 'NET' : (domain === 'ENDPOINT' ? 'EP' : domain);
+        const title = caseObj?.title || 'Hồ sơ sự cố';
+        ctxEl.innerHTML = `
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono font-bold text-foreground">${escapeHtml(caseId)}</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${getSeverityChipClass(sev)}">${escapeHtml(sev)}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-background/80 text-muted-foreground border border-border/70">${escapeHtml(domainShort)}</span>
+            </div>
+            <div class="mt-1 text-xs font-medium text-foreground/95 line-clamp-2">${escapeHtml(title)}</div>
+        `;
+    }
+
+    const sev = String(caseObj?.severity || 'HIGH').toUpperCase();
+    const prefillPriority = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(sev) ? sev : 'HIGH';
+    const prefillStage = ['CRITICAL', 'HIGH'].includes(prefillPriority) ? 'Containment' : 'Investigation';
+    const prefillName = caseObj?.title
+        ? `${caseId}: ${caseObj.title}`.slice(0, 96)
+        : `Chiến dịch xử lý ${caseId}`;
+
+    const nameInput = document.getElementById('escalate-new-room-name');
+    const stageSel = document.getElementById('escalate-new-room-stage');
+    const prioSel = document.getElementById('escalate-new-room-priority');
+    if (nameInput) nameInput.value = prefillName;
+    if (stageSel) stageSel.value = prefillStage;
+    if (prioSel) prioSel.value = prefillPriority;
+
+    const openRooms = (cachedRoomsData || []).filter(r => String(r.status || 'OPEN').toUpperCase() !== 'ARCHIVED');
+    const selectableRooms = openRooms.filter(r => !(Array.isArray(r.case_ids) && r.case_ids.includes(caseId)));
+
+    if (selectableRooms.length === 0) {
+        escalateModalSelectedRoomId = '';
+        setEscalateRoomMode('new');
+    } else if (selectableRooms.length === 1) {
+        escalateModalSelectedRoomId = selectableRooms[0].id;
+        setEscalateRoomMode('existing');
+    } else {
+        escalateModalSelectedRoomId = '';
+        setEscalateRoomMode('existing');
+    }
+
+    modal.classList.remove('hidden');
+    if (typeof initLucideStaticIcons === 'function') initLucideStaticIcons(modal);
+    renderEscalateRoomList();
+}
+
+function closeEscalateCaseModal() {
+    document.getElementById('modal-escalate-case-room')?.classList.add('hidden');
+    escalateModalSubmitting = false;
+    _setEscalateRoomError('');
+}
+
+async function submitEscalateCaseToRoom(e) {
+    e.preventDefault();
+    if (escalateModalSubmitting || !escalateModalCaseId) return;
+    const caseId = escalateModalCaseId;
+
+    if (escalateModalMode === 'existing') {
+        if (!escalateModalSelectedRoomId) {
+            _setEscalateRoomError('Vui lòng chọn một phòng tác chiến đang mở hoặc chuyển sang tab Tạo Room mới.');
+            return;
+        }
+        const targetRoomId = escalateModalSelectedRoomId;
+        escalateModalSubmitting = true;
+        _setEscalateRoomError('');
+        _updateEscalateSubmitButton();
+        try {
+            const res = await fetch(`/api/rooms/${encodeURIComponent(targetRoomId)}/cases`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ case_id: caseId })
+            });
+            const data = await res.json();
+            if (data.success) {
+                cachedRoomsData = data.rooms || cachedRoomsData;
+                cachedTacticalDecisions = data.decisions || cachedTacticalDecisions;
+                if (typeof lastCaseDetailRenderSignature !== 'undefined') lastCaseDetailRenderSignature = '';
+                closeEscalateCaseModal();
+                openRoomDetail(targetRoomId, 'board');
+                await refresh();
+                return;
+            }
+            _setEscalateRoomError(data.message || 'Không thể đưa Case vào Room.');
+        } catch (err) {
+            _setEscalateRoomError('Lỗi đưa Case vào Room: ' + err);
+        } finally {
+            escalateModalSubmitting = false;
+            _updateEscalateSubmitButton();
+        }
+        return;
+    }
+
+    const name = (document.getElementById('escalate-new-room-name')?.value || '').trim();
+    const stage = document.getElementById('escalate-new-room-stage')?.value || 'Containment';
+    const priority = document.getElementById('escalate-new-room-priority')?.value || 'HIGH';
+    if (!name) {
+        _setEscalateRoomError('Vui lòng nhập tên phòng tác chiến mới.');
+        document.getElementById('escalate-new-room-name')?.focus();
+        return;
+    }
+
+    escalateModalSubmitting = true;
+    _setEscalateRoomError('');
+    _updateEscalateSubmitButton();
+    try {
+        const res = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, stage, priority, case_ids: [caseId] })
+        });
+        const data = await res.json();
+        if (data.success && data.room) {
+            cachedRoomsData = data.rooms || cachedRoomsData;
+            cachedTacticalDecisions = data.decisions || cachedTacticalDecisions;
+            if (typeof lastCaseDetailRenderSignature !== 'undefined') lastCaseDetailRenderSignature = '';
+            const newRoomId = data.room.id;
+            closeEscalateCaseModal();
+            openRoomDetail(newRoomId, 'board');
+            await refresh();
+            return;
+        }
+        _setEscalateRoomError(data.message || 'Không thể tạo phòng tác chiến mới.');
+    } catch (err) {
+        _setEscalateRoomError('Lỗi tạo phòng tác chiến: ' + err);
+    } finally {
+        escalateModalSubmitting = false;
+        _updateEscalateSubmitButton();
+    }
+}
+
 function openCreateDecisionModal(prefillCaseId = '') {
     const modal = document.getElementById('modal-create-decision');
     if (!modal) return;
@@ -126,6 +447,7 @@ function closeCreateDecisionModal() {
 document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
         closeCreateRoomModal();
+        closeEscalateCaseModal();
         closeCreateDecisionModal();
         closeRevertConfirmModal();
     }
@@ -432,21 +754,7 @@ async function detachCaseFromRoom(roomId, caseId) {
 }
 
 async function sendCaseToCurrentRoom(caseId) {
-    if (!cachedRoomsData || cachedRoomsData.length === 0) {
-        try {
-            const res = await fetch('/api/rooms');
-            const data = await res.json();
-            cachedRoomsData = data.rooms || [];
-        } catch (e) {}
-    }
-    const targetRoomId = selectedRoomId || (cachedRoomsData[0] && cachedRoomsData[0].id);
-    if (!targetRoomId) {
-        alert('Chưa có phòng tác chiến nào.');
-        return;
-    }
-    selectedRoomId = targetRoomId;
-    await attachCaseToRoom(targetRoomId, caseId);
-    openRoomDetail(targetRoomId, 'board');
+    return openEscalateCaseModal(caseId);
 }
 
 // -------------------- ROOM CHAT & AI ADVISOR --------------------
@@ -660,7 +968,7 @@ function revertDecisionItem(decisionId, prefillReason = '') {
     if (originEl) {
         const srcText = dec.source_label || (dec.source_case_id ? `Khởi phát từ ${dec.source_case_id}` : 'Không xác định');
         originEl.innerHTML = `<div class="font-semibold text-foreground mb-0.5">Nguồn gốc Control:</div>`
-            + `<div class="font-mono text-[11px] ${dec.is_orphan ? 'text-rose-600 dark:text-rose-300 font-semibold' : 'text-cyan-700 dark:text-cyan-300'}">${escapeHtml(srcText)}</div>`;
+            + `<div class="font-mono text-[11px] ${dec.is_orphan ? 'text-rose-600 dark:text-[#ff525c] font-semibold' : 'text-cyan-700 dark:text-cyan-300'}">${escapeHtml(srcText)}</div>`;
     }
 
     const impactEl = document.getElementById('revert-modal-impact-banner');
@@ -799,9 +1107,44 @@ async function reapplyDecisionItem(decisionId) {
 
 // -------------------- SHARED HELPERS --------------------
 
+function _getRoomTileSeverityMeta(priority, isArch = false) {
+    const p = String(priority || 'HIGH').toUpperCase();
+    const archSuffix = isArch ? ' soc-room-tile-archived' : '';
+    if (p === 'CRITICAL') {
+        return {
+            tier: 'CRITICAL',
+            tileCls: `soc-room-tile-critical${archSuffix}`,
+            idTextCls: isArch ? 'text-muted-foreground' : 'text-rose-800 dark:text-red-200',
+            priorityPillCls: 'bg-red-600 text-white border-red-500/80',
+        };
+    }
+    if (p === 'HIGH') {
+        return {
+            tier: 'HIGH',
+            tileCls: `soc-room-tile-high${archSuffix}`,
+            idTextCls: isArch ? 'text-muted-foreground' : 'text-amber-900 dark:text-amber-200',
+            priorityPillCls: 'bg-amber-600 text-white border-amber-500/80',
+        };
+    }
+    if (p === 'MEDIUM') {
+        return {
+            tier: 'MEDIUM',
+            tileCls: `soc-room-tile-medium${archSuffix}`,
+            idTextCls: isArch ? 'text-muted-foreground' : 'text-yellow-900 dark:text-yellow-200',
+            priorityPillCls: 'bg-yellow-500 text-slate-950 border-yellow-400/80',
+        };
+    }
+    return {
+        tier: 'LOW',
+        tileCls: `soc-room-tile-low${archSuffix}`,
+        idTextCls: isArch ? 'text-muted-foreground' : 'text-sky-900 dark:text-sky-200',
+        priorityPillCls: 'bg-sky-600 text-white border-sky-500/80',
+    };
+}
+
 function _getStageBadgeClass(stage) {
     const s = String(stage || '').toLowerCase();
-    if (s === 'containment') return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+    if (s === 'containment') return 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:bg-red-600/35 dark:text-red-100 dark:border-red-500/70';
     if (s === 'investigation') return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
     if (s === 'eradication') return 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30';
     return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
@@ -893,7 +1236,7 @@ function _renderDecisionDetailPanel(d, activeRoom, opts = {}) {
                     <div class="text-sm font-semibold text-foreground">Chưa chọn Decision nào</div>
                     <div class="text-xs text-muted-foreground max-w-sm">Bấm vào một Decision ở danh sách bên trái hoặc ban hành quyết định mới để kiểm tra tác động &amp; đảo ngược an toàn.</div>
                 </div>
-                <button type="button" onclick="openCreateDecisionModal()" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold transition">
+                <button type="button" onclick="openCreateDecisionModal()" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition">
                     ${renderIcon('plus', 'w-3.5 h-3.5')}
                     <span>Tạo Decision mới</span>
                 </button>
@@ -913,7 +1256,7 @@ function _renderDecisionDetailPanel(d, activeRoom, opts = {}) {
         : `<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-muted text-foreground border border-border">${escapeHtml(d.action_type || '')}</span>`;
 
     const orphanBadge = d.is_orphan
-        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">${renderIcon('triangle-alert', 'w-3 h-3')}<span>Orphan Control</span></span>`
+        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-rose-500/15 text-rose-700 border border-rose-500/30 dark:bg-red-600/35 dark:text-red-100 dark:border-red-500/70">${renderIcon('triangle-alert', 'w-3 h-3')}<span>Orphan Control</span></span>`
         : '';
 
     const ttlBadge = (!isReverted && d.expires_at)
@@ -924,7 +1267,7 @@ function _renderDecisionDetailPanel(d, activeRoom, opts = {}) {
     const reapplyLabel = isQuarantineFile ? 'Cách ly lại' : 'Thực thi lại';
     const primaryActionBtn = isReverted
         ? `<button type="button" onclick="reapplyDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition">${renderIcon('rotate-ccw', 'w-3.5 h-3.5')}<span>${reapplyLabel}</span></button>`
-        : `<button type="button" onclick="revertDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition">${renderIcon(isQuarantineFile ? 'file-check-2' : 'undo-2', 'w-3.5 h-3.5')}<span>${activeRevertLabel}</span></button>`;
+        : `<button type="button" onclick="revertDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition">${renderIcon(isQuarantineFile ? 'file-check-2' : 'undo-2', 'w-3.5 h-3.5')}<span>${activeRevertLabel}</span></button>`;
 
     const prop = (!isReverted && d.pending_revert_proposal) ? d.pending_revert_proposal : null;
     const approveBtnLabel = isQuarantineFile ? 'Xác nhận Khôi phục' : 'Xác nhận Đảo ngược';
@@ -936,7 +1279,7 @@ function _renderDecisionDetailPanel(d, activeRoom, opts = {}) {
             </div>
             <div class="text-xs text-foreground/90">${escapeHtml(prop.reason || '')}</div>
             <div class="flex flex-wrap gap-2 pt-1">
-                <button type="button" onclick="revertDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition">${renderIcon('check', 'w-3.5 h-3.5')}<span>${approveBtnLabel}</span></button>
+                <button type="button" onclick="revertDecisionItem('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition">${renderIcon('check', 'w-3.5 h-3.5')}<span>${approveBtnLabel}</span></button>
                 <button type="button" onclick="rejectRevertProposal('${escapeHtml(d.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-card hover:bg-muted text-foreground border border-border text-xs font-medium transition">${renderIcon('x', 'w-3.5 h-3.5')}<span>Từ chối đề xuất</span></button>
             </div>
            </div>`
@@ -1005,7 +1348,7 @@ function _renderDecisionDetailPanel(d, activeRoom, opts = {}) {
                         ${renderIcon('arrow-left', 'w-3.5 h-3.5')}
                         <span>Danh sách</span>
                     </button>
-                    <button type="button" onclick="openDecisionInRoom('${escapeHtml(d.id)}', '${escapeHtml(activeRoom?.id || '')}', '${escapeHtml(d.source_case_id || d.case_id || '')}')" class="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline">
+                    <button type="button" onclick="openDecisionInRoom('${escapeHtml(d.id)}', '${escapeHtml(activeRoom?.id || '')}', '${escapeHtml(d.source_case_id || d.case_id || '')}')" class="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline">
                         <span>Mở full</span>
                         ${renderIcon('external-link', 'w-3 h-3')}
                     </button>
@@ -1217,7 +1560,7 @@ function _renderRoomsDirectory(rooms) {
         const val = key === 'ALL' ? '' : key;
         const isAct = roomsListFilterState === val;
         btn.className = isAct
-            ? 'px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-900 text-white dark:bg-blue-600 transition'
+            ? 'px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-900 text-white dark:bg-cyan-600 transition'
             : 'px-2.5 py-1 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground transition';
     });
 
@@ -1234,63 +1577,118 @@ function _renderRoomsDirectory(rooms) {
     const activeRows = filtered.filter(r => String(r.status || 'OPEN').toUpperCase() !== 'ARCHIVED');
     const archivedRows = filtered.filter(r => String(r.status || 'OPEN').toUpperCase() === 'ARCHIVED');
 
-    const renderRoomRow = (r) => {
+    const renderRoomCard = (r) => {
         const b = r.board || {};
         const decs = r.room_decisions || [];
         const actDecs = decs.filter(d => d.status === 'ACTIVE').length;
         const pendDecs = decs.filter(d => d.status === 'ACTIVE' && d.pending_revert_proposal).length;
         const isArch = String(r.status || 'OPEN').toUpperCase() === 'ARCHIVED';
+        const sevMeta = _getRoomTileSeverityMeta(r.priority, isArch);
+        const caseCount = (r.case_ids || []).length;
+        const compCount = Number(b.compromised_assets_count || 0);
+        const contCount = Number(b.contained_targets_count || 0);
         const archBtnLabel = isArch ? 'Khôi phục' : 'Archive';
         const archIcon = isArch ? 'archive-restore' : 'archive';
+
+        const impactLabel = compCount > 0 ? 'Compromised' : 'Contained';
+        const impactVal = compCount > 0 ? compCount : contCount;
+        const impactValCls = compCount > 0
+            ? 'text-rose-700 dark:text-[#ff4d57]'
+            : (contCount > 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-foreground');
+
+        const aiActiveBadge = r.ai_thinking
+            ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-purple-500/15 text-purple-700 dark:text-purple-200 border border-purple-500/35">${renderIcon('sparkles', 'w-2.5 h-2.5')}<span>AI active</span></span>`
+            : '';
+
         return `
-            <tr onclick="openRoomDetail('${escapeHtml(r.id)}', 'board')">
-                <td class="min-w-[260px]">
-                    <div class="flex items-center gap-2">
-                        <span class="font-mono font-semibold text-amber-700 dark:text-amber-300">${escapeHtml(r.id)}</span>
-                        ${r.ai_thinking ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/30">AI active</span>` : ''}
+            <div role="button" tabindex="0" onclick="openRoomDetail('${escapeHtml(r.id)}', 'board')" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openRoomDetail('${escapeHtml(r.id)}', 'board'); }" class="soc-room-tile ${sevMeta.tileCls}">
+                <div class="space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span class="font-mono text-xs font-bold ${sevMeta.idTextCls}">${escapeHtml(r.id)}</span>
+                            ${aiActiveBadge}
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${sevMeta.priorityPillCls}">${escapeHtml(r.priority || 'HIGH')}</span>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-medium border ${_getStageBadgeClass(r.stage)}">${escapeHtml(r.stage || 'Containment')}</span>
+                        </div>
                     </div>
-                    <div class="text-xs font-semibold text-foreground mt-0.5">${escapeHtml(r.name || r.id)}</div>
-                </td>
-                <td class="whitespace-nowrap">
-                    <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${_getStageBadgeClass(r.stage)}">${escapeHtml(r.stage || 'Containment')}</span>
-                </td>
-                <td class="whitespace-nowrap">
-                    <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold border ${getSeverityChipClass(r.priority)}">${escapeHtml(r.priority || 'HIGH')}</span>
-                </td>
-                <td class="whitespace-nowrap font-mono text-foreground font-semibold">${(r.case_ids || []).length} Cases</td>
-                <td class="whitespace-nowrap font-mono">
-                    <span class="text-foreground font-semibold">${actDecs}</span>
-                    <span class="text-muted-foreground text-[11px]"> active · ${decs.length} total</span>
-                    ${pendDecs > 0 ? `<span class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">${pendDecs} chờ duyệt</span>` : ''}
-                </td>
-                <td class="whitespace-nowrap font-mono text-[11px] text-muted-foreground">${escapeHtml(r.updated_at || b.refreshed_at || '')}</td>
-                <td class="text-right whitespace-nowrap">
-                    <button type="button" onclick="event.stopPropagation(); toggleArchiveCurrentRoom('${escapeHtml(r.id)}', '${isArch ? 'OPEN' : 'ARCHIVED'}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-[11px] font-medium text-foreground transition">
-                        ${renderIcon(archIcon, 'w-3 h-3')}
-                        <span>${archBtnLabel}</span>
-                    </button>
-                </td>
-            </tr>
+
+                    <h3 class="text-sm font-bold text-foreground leading-snug line-clamp-2 min-h-[2.5rem]" title="${escapeHtml(r.name || r.id)}">${escapeHtml(r.name || r.id)}</h3>
+
+                    <div class="grid grid-cols-3 gap-2 pt-0.5">
+                        <div class="soc-room-tile-stat px-2.5 py-2">
+                            <div class="flex items-center justify-between text-[10px] text-muted-foreground font-medium">
+                                <span>Cases</span>
+                                ${renderIcon('layers', 'w-3 h-3')}
+                            </div>
+                            <div class="mt-1 font-mono text-sm font-bold text-foreground">${caseCount}</div>
+                        </div>
+                        <div class="soc-room-tile-stat px-2.5 py-2">
+                            <div class="flex items-center justify-between text-[10px] text-muted-foreground font-medium">
+                                <span>Decisions</span>
+                                ${renderIcon('scale', 'w-3 h-3')}
+                            </div>
+                            <div class="mt-1 font-mono text-sm font-bold text-foreground">
+                                ${actDecs}<span class="text-[11px] font-normal text-muted-foreground">/${decs.length}</span>
+                            </div>
+                            ${pendDecs > 0 ? `<div class="mt-0.5 text-[9px] font-mono text-amber-700 dark:text-amber-300 truncate">${pendDecs} chờ duyệt</div>` : ''}
+                        </div>
+                        <div class="soc-room-tile-stat px-2.5 py-2">
+                            <div class="flex items-center justify-between text-[10px] text-muted-foreground font-medium">
+                                <span class="truncate">${impactLabel}</span>
+                                ${renderIcon(compCount > 0 ? 'flame' : 'shield-check', 'w-3 h-3')}
+                            </div>
+                            <div class="mt-1 font-mono text-sm font-bold ${impactValCls}">${impactVal}</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-3.5 pt-2.5 border-t border-black/10 dark:border-white/15 flex items-center justify-between gap-2 text-[11px]">
+                    <span class="inline-flex items-center gap-1 font-mono text-muted-foreground truncate">
+                        ${renderIcon('clock', 'w-3 h-3 shrink-0')}
+                        <span class="truncate">${escapeHtml(r.updated_at || b.refreshed_at || '--:--')}</span>
+                    </span>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button type="button" onclick="event.stopPropagation(); toggleArchiveCurrentRoom('${escapeHtml(r.id)}', '${isArch ? 'OPEN' : 'ARCHIVED'}')" class="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-black/15 dark:border-white/20 bg-white/75 dark:bg-black/25 hover:bg-white dark:hover:bg-black/40 text-[11px] font-medium text-foreground transition">
+                            ${renderIcon(archIcon, 'w-3 h-3')}
+                            <span>${archBtnLabel}</span>
+                        </button>
+                        <span class="inline-flex items-center gap-0.5 font-semibold ${sevMeta.idTextCls}">
+                            <span>Mở</span>
+                            ${renderIcon('arrow-up-right', 'w-3.5 h-3.5')}
+                        </span>
+                    </div>
+                </div>
+            </div>
         `;
     };
 
-    const activeBody = document.getElementById('rooms-active-table-body');
-    if (activeBody) {
+    const activeGrid = document.getElementById('rooms-active-grid');
+    if (activeGrid) {
         if (activeRows.length === 0) {
-            activeBody.innerHTML = '<tr><td colspan="7" class="px-4 py-10 text-center text-muted-foreground">Không có War Room nào khớp bộ lọc.</td></tr>';
+            activeGrid.innerHTML = `
+                <div class="col-span-full py-12 text-center space-y-2.5">
+                    <p class="text-xs text-muted-foreground">Không có War Room nào khớp bộ lọc.</p>
+                    <button type="button" onclick="openCreateRoomModal()" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-white transition">
+                        ${renderIcon('plus', 'w-3.5 h-3.5')}
+                        <span>Tạo Room mới</span>
+                    </button>
+                </div>
+            `;
         } else {
-            activeBody.innerHTML = activeRows.map(renderRoomRow).join('');
+            activeGrid.innerHTML = activeRows.map(renderRoomCard).join('');
         }
     }
 
     const archSec = document.getElementById('rooms-archived-section');
     const archLbl = document.getElementById('rooms-archived-label');
-    const archWrap = document.getElementById('rooms-archived-table-wrap');
-    const archBody = document.getElementById('rooms-archived-table-body');
-    if (archSec && archBody && archWrap) {
+    const archWrap = document.getElementById('rooms-archived-grid-wrap');
+    const archGrid = document.getElementById('rooms-archived-grid');
+    if (archSec && archGrid && archWrap) {
         if (archivedRows.length === 0) {
             archSec.classList.add('hidden');
-            archBody.innerHTML = '';
+            archGrid.innerHTML = '';
         } else {
             archSec.classList.remove('hidden');
             if (archLbl) {
@@ -1298,7 +1696,7 @@ function _renderRoomsDirectory(rooms) {
             }
             const showArch = roomsArchivedExpanded || roomsListFilterState === 'ARCHIVED';
             archWrap.classList.toggle('hidden', !showArch);
-            archBody.innerHTML = archivedRows.map(renderRoomRow).join('');
+            archGrid.innerHTML = archivedRows.map(renderRoomCard).join('');
         }
     }
 }
@@ -1386,12 +1784,12 @@ function _renderRoomBoardTab(activeRoom) {
         const mitreCnt = Number(board.mitre_techniques_count || 0);
 
         const kpiCards = [
-            { label: 'Compromised', icon: 'unplug', value: compCnt, valCls: compCnt > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-foreground', sub: `${board.unflagged_assets_count || 0} assets without a flag` },
+            { label: 'Compromised', icon: 'unplug', value: compCnt, valCls: compCnt > 0 ? 'text-rose-600 dark:text-[#ff4d57]' : 'text-foreground', sub: `${board.unflagged_assets_count || 0} assets without a flag` },
             { label: 'Open decisions', icon: 'scale', value: openDecs, valCls: openDecs > 0 ? 'text-amber-600 dark:text-amber-300' : 'text-foreground', sub: `${board.reversible_decisions_count || 0} reversible controls` },
             { label: 'Exceptions (Reverted)', icon: 'undo-2', value: revDecs, valCls: revDecs > 0 ? 'text-cyan-600 dark:text-cyan-300' : 'text-foreground', sub: revDecs === 0 ? 'None' : `${revDecs} controls reverted` },
             { label: 'Open tasks / Actions', icon: 'clipboard-list', value: openTasks, valCls: 'text-foreground', sub: `${board.in_progress_cases_count || 0} cases in progress` },
             { label: 'Open alerts on assets', icon: 'shield-alert', value: openAlerts, valCls: openAlerts > 0 ? 'text-amber-600 dark:text-amber-200' : 'text-foreground', sub: 'Open findings on room case assets' },
-            { label: 'Exploited & open', icon: 'flame', value: expOpen, valCls: expOpen > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-foreground', sub: expOpen > 0 ? `${expOpen} TRUE POSITIVE open` : 'No exploited case open' },
+            { label: 'Exploited & open', icon: 'flame', value: expOpen, valCls: expOpen > 0 ? 'text-rose-600 dark:text-[#ff4d57]' : 'text-foreground', sub: expOpen > 0 ? `${expOpen} TRUE POSITIVE open` : 'No exploited case open' },
             { label: 'Active Containment', icon: 'ban', value: containedCnt, valCls: containedCnt > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground', sub: 'Blocked IPs, Isolated hosts & Files' },
             { label: 'MITRE Techniques', icon: 'crosshair', value: mitreCnt, valCls: mitreCnt > 0 ? 'text-purple-600 dark:text-purple-300' : 'text-foreground', sub: (board.mitre_techniques && board.mitre_techniques.length > 0) ? board.mitre_techniques.slice(0, 3).join(', ') : 'No techniques mapped' },
         ];
@@ -1417,7 +1815,7 @@ function _renderRoomBoardTab(activeRoom) {
             ? '<tr><td colspan="3" class="px-4 py-6 text-center text-muted-foreground">Chưa có thiết bị nào trong phạm vi Room.</td></tr>'
             : flags.map(f => {
                 const cls = f.flag === 'COMPROMISED'
-                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                    ? 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:bg-red-600/85 dark:text-white dark:border-red-400/80'
                     : (f.flag === 'CONTAINED' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-muted text-muted-foreground border-border');
                 return `
                     <tr onclick="switchView('assets')">
@@ -1651,7 +2049,7 @@ function _renderStreamDecisionPane(activeRoom, force = false) {
     const listHtml = filtered.length === 0
         ? `<div class="p-8 text-center text-xs text-muted-foreground space-y-2">
             <div>Chưa có Decision nào trong bộ lọc này.</div>
-            <button type="button" onclick="openCreateDecisionModal()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-[11px] font-semibold">
+            <button type="button" onclick="openCreateDecisionModal()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-[11px] font-semibold">
                 ${renderIcon('plus', 'w-3 h-3')}<span>Tạo Decision</span>
             </button>
            </div>`
@@ -1685,7 +2083,7 @@ function _renderStreamDecisionPane(activeRoom, force = false) {
                     </div>
                     <div class="text-[11px] font-mono text-muted-foreground">${actCnt} active · ${pendCnt} chờ duyệt</div>
                 </div>
-                <button type="button" onclick="openCreateDecisionModal()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-[11px] font-semibold transition">
+                <button type="button" onclick="openCreateDecisionModal()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-[11px] font-semibold transition">
                     ${renderIcon('plus', 'w-3 h-3')}
                     <span>Tạo Decision</span>
                 </button>
@@ -1861,11 +2259,11 @@ function _renderRoomCasesTab(activeRoom, allCases) {
                             </div>
                             <div class="flex justify-between items-center text-[11px] font-mono text-foreground/85">
                                 <span><b>${rc.decisions_active}/${rc.decisions_total}</b> active decisions</span>
-                                <span class="${rc.compromised_count > 0 ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-muted-foreground'}">${rc.compromised_count} compromised</span>
+                                <span class="${rc.compromised_count > 0 ? 'text-rose-600 dark:text-[#ff525c] font-bold' : 'text-muted-foreground'}">${rc.compromised_count} compromised</span>
                             </div>
                             <div class="flex justify-between items-center pt-2 border-t border-border text-[10px] font-mono text-muted-foreground">
                                 <span class="inline-flex items-center gap-1">${renderIcon('file-text', 'w-3 h-3')}<span>${rc.alert_count} alerts</span><span>·</span>${renderIcon('scale', 'w-3 h-3')}<span>${rc.decisions_reverted} reverted · ${escapeHtml(rc.verdict)}</span></span>
-                                <button type="button" onclick="detachCaseFromRoom('${escapeHtml(activeRoom.id)}', '${escapeHtml(rc.id)}')" class="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 transition">${renderIcon('x', 'w-3 h-3')}<span>Gỡ</span></button>
+                                <button type="button" onclick="detachCaseFromRoom('${escapeHtml(activeRoom.id)}', '${escapeHtml(rc.id)}')" class="inline-flex items-center gap-1 text-rose-600 hover:bg-rose-500/20 px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 dark:bg-red-600/35 dark:hover:bg-red-600/50 dark:text-red-100 dark:border-red-500/70 transition">${renderIcon('x', 'w-3 h-3')}<span>Gỡ</span></button>
                             </div>
                         </div>
                     `;
