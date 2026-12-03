@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+"""Wazuh Active Response script to release endpoint network isolation safely."""
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from typing import List
+
+AR_LOG_PATH = os.environ.get("WAZUH_AR_LOG", "/var/ossec/logs/active-responses.log")
+IPTABLES_BIN = os.environ.get("WAZUH_IPTABLES_BIN", "iptables")
+
+CHAIN_IN = "WAZUH_ISO_IN"
+CHAIN_OUT = "WAZUH_ISO_OUT"
+
+
+def log_ar(message: str) -> None:
+    ts = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+    try:
+        os.makedirs(os.path.dirname(AR_LOG_PATH), exist_ok=True)
+        with open(AR_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"{ts} active-response/bin/unisolate-endpoint: {message}\n")
+    except OSError:
+        pass
+
+
+def run_ipt(args: List[str]) -> subprocess.CompletedProcess:
+    return subprocess.run([IPTABLES_BIN, *args], capture_output=True, text=True)
+
+
+def remove_isolation() -> None:
+    for parent, chain in (("INPUT", CHAIN_IN), ("OUTPUT", CHAIN_OUT)):
+        for _ in range(20):
+            res = run_ipt(["-D", parent, "-j", chain])
+            if res.returncode != 0:
+                break
+    for chain in (CHAIN_IN, CHAIN_OUT):
+        run_ipt(["-F", chain])
+        run_ipt(["-X", chain])
+
+
+def main() -> int:
+    raw = sys.stdin.readline().strip()
+    mode = "release-network"
+    if raw:
+        try:
+            payload = json.loads(raw)
+            extra_args = (payload.get("parameters") or {}).get("extra_args") or []
+            if extra_args:
+                mode = str(extra_args[0]).strip()
+        except Exception as exc:
+            log_ar(f"ERROR invalid stdin JSON: {exc}")
+            return 0
+
+    remove_isolation()
+    log_ar(f"UNISOLATED endpoint (mode={mode})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,7 @@
 import base64
 from tools.base import register_tool
-from web.state import log_event
+from web.state import STATE, log_event
+from core.network_utils import classify_subnet
 
 DECODE_SCHEMA = {
     "name": "tool_decode_base64",
@@ -37,12 +38,23 @@ def tool_decode_base64(encoded_str: str):
 
 @register_tool(CONTEXT_SCHEMA)
 def tool_check_ip_context(ip: str):
-    log_event("TOOL", f"Kiểm tra ngữ cảnh mạng IP: {ip}")
-    if ip in ["192.168.214.2", "192.168.100.2"]:
-        return f"IP {ip} la cong Gateway cua SOC-Box."
-    elif ip.startswith("192.168.214.") or ip.startswith("192.168.100."):
-        return f"IP {ip} thuoc mang Victim LAN noi bo."
-    elif ip.startswith("192.168.63."):
-        return f"IP {ip} thuoc mang WAN ben ngoai (Attacker)."
-    return f"IP {ip} la dia chi Internet ben ngoai."
+    clean_ip = (ip or "").strip()
+    log_event("TOOL", f"Kiểm tra ngữ cảnh mạng IP: {clean_ip}")
+    desc = classify_subnet(clean_ip)
+    parts = [f"IP {clean_ip} thuộc phân vùng: {desc}"]
 
+    blocked_ips = STATE.get("stats", {}).get("blocked_ips", [])
+    if clean_ip and clean_ip in blocked_ips:
+        block_reason = STATE.get("pfsense_block_details", {}).get(clean_ip, "SOC_BLOCKLIST")
+        parts.append(f"Trạng thái pfSense: ĐÃ CHẶN trong SOC_BLOCKLIST ({block_reason})")
+    else:
+        parts.append("Trạng thái pfSense: Chưa nằm trong SOC_BLOCKLIST")
+
+    tp_count = sum(
+        1 for d in list(STATE.get("decisions", []))
+        if isinstance(d, dict) and d.get("src_ip") == clean_ip and d.get("verdict") == "TRUE POSITIVE"
+    )
+    if tp_count > 0:
+        parts.append(f"Lịch sử SOC: Đã từng bị kết luận TRUE POSITIVE {tp_count} lần trước đó")
+
+    return " | ".join(parts)

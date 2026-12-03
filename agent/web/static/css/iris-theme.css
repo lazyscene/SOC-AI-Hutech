@@ -1,0 +1,545 @@
+/* IRIS-inspired Design Tokens & Component Styles for MINI-SOC */
+
+:root {
+    --background: 222 33% 97%;
+    --foreground: 224 71% 6%;
+    --muted: 220 18% 93%;
+    --muted-foreground: 220 10% 45%;
+    --card: 0 0% 100%;
+    --card-foreground: 224 71% 6%;
+    --border: 220 16% 88%;
+    --input: 220 16% 86%;
+    --primary: 214 91% 24%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 220 16% 93%;
+    --secondary-foreground: 224 71% 6%;
+    --accent: 214 91% 96%;
+    --accent-foreground: 214 91% 20%;
+    --sidebar: 0 0% 100%;
+    --sidebar-foreground: 220 12% 36%;
+    --sidebar-border: 220 16% 90%;
+    --sidebar-hover: 220 20% 95%;
+    --topbar-bg: 0 0% 100%;
+    --warroom-tint: linear-gradient(90deg, rgba(244, 63, 94, 0.06) 0%, rgba(245, 158, 11, 0.05) 55%, rgba(255, 255, 255, 0) 100%);
+}
+
+html.dark {
+    --background: 210 18% 18%;
+    --foreground: 207 20% 93%;
+    --muted: 209 17% 23%;
+    --muted-foreground: 207 20% 72%;
+    --card: 209 16% 28%;
+    --card-foreground: 207 20% 93%;
+    --border: 209 15% 36%;
+    --input: 209 15% 40%;
+    --primary: 188 62% 62%;
+    --primary-foreground: 208 24% 12%;
+    --secondary: 209 17% 23%;
+    --secondary-foreground: 207 20% 93%;
+    --accent: 196 30% 24%;
+    --accent-foreground: 188 70% 72%;
+    --sidebar: 209 18% 16%;
+    --sidebar-foreground: 207 18% 72%;
+    --sidebar-border: 209 16% 24%;
+    --sidebar-hover: 209 16% 21%;
+    --topbar-bg: 208 22% 12%;
+    --warroom-tint: linear-gradient(90deg, rgba(229, 36, 55, 0.22) 0%, rgba(245, 165, 53, 0.12) 55%, rgba(60, 72, 83, 0) 100%);
+}
+
+body {
+    background-color: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-feature-settings: "rlig" 1, "calt" 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+h1, h2, h3 {
+    letter-spacing: -0.012em;
+}
+
+code, pre, .font-mono, .iris-kbd {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.iris-table tbody td,
+.sidebar-badge,
+#sidebar-clock {
+    font-variant-numeric: tabular-nums;
+}
+
+.iris-panel {
+    background-color: hsl(var(--card));
+    color: hsl(var(--card-foreground));
+    border: 1px solid hsl(var(--border));
+    border-radius: 0.75rem;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+html.dark .iris-panel {
+    box-shadow: 0 2px 6px rgba(15, 22, 29, 0.28);
+}
+
+.iris-subcard {
+    background-color: hsl(var(--muted) / 0.45);
+    border: 1px solid hsl(var(--border));
+    border-radius: 0.65rem;
+}
+
+html.dark .iris-subcard {
+    background-color: hsl(209 17% 23%);
+}
+
+.iris-input {
+    background-color: hsl(var(--card));
+    color: hsl(var(--foreground));
+    border: 1px solid hsl(var(--input));
+    border-radius: 0.5rem;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+html.dark .iris-input {
+    background-color: #1c252d;
+}
+
+.iris-input:focus {
+    outline: none;
+    border-color: hsl(var(--primary));
+    box-shadow: 0 0 0 2px hsl(var(--primary) / 0.18);
+}
+
+.iris-topbar {
+    background-color: hsl(var(--topbar-bg));
+    border-bottom: 1px solid hsl(var(--border));
+}
+
+html.dark .iris-topbar {
+    border-bottom-color: #11171c;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.iris-warroom-header {
+    background: var(--warroom-tint);
+}
+
+.sidebar-collapsed {
+    width: 4.25rem !important;
+}
+
+.sidebar-collapsed .sidebar-label,
+.sidebar-collapsed .sidebar-section-title,
+.sidebar-collapsed .sidebar-profile-meta,
+.sidebar-collapsed .sidebar-badge,
+.sidebar-collapsed .sidebar-footer-text {
+    display: none !important;
+}
+
+.sidebar-collapsed .sidebar-nav-btn {
+    justify-content: center;
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+}
+
+.sidebar-collapsed .sidebar-brand-wrap {
+    justify-content: center;
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+}
+
+.sidebar-collapsed .sidebar-brand-text {
+    display: none;
+}
+
+.sidebar-collapsed .sidebar-profile-wrap {
+    justify-content: center;
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+}
+
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: hsl(var(--muted-foreground) / 0.25);
+    border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--muted-foreground) / 0.45);
+}
+
+/* Flat Canvas & Table Surface (IRIS Cases / Alerts Inspiration) */
+.iris-flat-surface {
+    background-color: hsl(var(--card));
+    color: hsl(var(--card-foreground));
+    border: 1px solid hsl(var(--border));
+    border-radius: 0.75rem;
+    overflow: hidden;
+}
+
+.iris-filter-strip {
+    background-color: hsl(var(--muted) / 0.3);
+    border-bottom: 1px solid hsl(var(--border));
+}
+
+.iris-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 0.75rem;
+}
+
+.iris-table thead th {
+    padding: 0.625rem 1rem;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: hsl(var(--muted-foreground));
+    background-color: hsl(var(--muted) / 0.28);
+    border-bottom: 1px solid hsl(var(--border));
+    white-space: nowrap;
+}
+
+.iris-table tbody tr {
+    border-bottom: 1px solid hsl(var(--border) / 0.65);
+    transition: background-color 120ms ease;
+    cursor: pointer;
+}
+
+.iris-table tbody tr:last-child {
+    border-bottom: none;
+}
+
+.iris-table tbody tr:hover {
+    background-color: hsl(var(--muted) / 0.42);
+}
+
+.iris-table tbody td {
+    padding: 0.75rem 1rem;
+    vertical-align: middle;
+}
+
+.iris-underline-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.7rem 0.9rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: hsl(var(--muted-foreground));
+    border-bottom: 2px solid transparent;
+    transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+    white-space: nowrap;
+}
+
+.iris-underline-tab:hover {
+    color: hsl(var(--foreground));
+    background-color: hsl(var(--muted) / 0.35);
+}
+
+.iris-underline-tab.active {
+    color: hsl(var(--foreground));
+    font-weight: 600;
+    border-bottom-color: hsl(var(--primary));
+}
+
+.iris-kv-grid {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 1rem;
+    row-gap: 0.55rem;
+    font-size: 0.75rem;
+    align-items: start;
+}
+
+.iris-list-item {
+    border-left: 2px solid transparent;
+    transition: background-color 120ms ease, border-color 120ms ease;
+    cursor: pointer;
+}
+
+.iris-list-item:hover {
+    background-color: hsl(var(--muted) / 0.45);
+}
+
+.iris-list-item.selected {
+    background-color: hsl(var(--accent));
+    border-left-color: hsl(var(--primary));
+}
+
+.iris-lane-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.6rem;
+    border-radius: 9999px;
+    border: 1px solid hsl(var(--border));
+    background-color: hsl(var(--card));
+    color: hsl(var(--muted-foreground));
+    font-size: 11px;
+    font-weight: 500;
+    transition: all 120ms ease;
+    cursor: pointer;
+}
+
+.iris-lane-chip:hover {
+    color: hsl(var(--foreground));
+    background-color: hsl(var(--muted) / 0.5);
+}
+
+.iris-lane-chip.active {
+    background-color: hsl(var(--primary));
+    border-color: hsl(var(--primary));
+    color: hsl(var(--primary-foreground));
+    font-weight: 600;
+}
+
+/* Alerts Split-Pane Triage Tokens */
+.iris-alert-queue-item {
+    border-left: 3px solid transparent;
+    transition: background-color 120ms ease, border-color 120ms ease;
+    cursor: pointer;
+}
+
+.iris-alert-queue-item:hover {
+    background-color: hsl(var(--muted) / 0.45);
+}
+
+.iris-alert-queue-item.selected {
+    background-color: hsl(var(--accent));
+}
+
+html.dark .iris-filter-strip {
+    background-color: hsl(209 17% 23%);
+}
+
+html.dark .iris-table thead th {
+    background-color: hsl(209 17% 22%);
+}
+
+html.dark .iris-alert-queue-item.selected,
+html.dark .iris-list-item.selected {
+    background-color: hsl(196 30% 24%);
+}
+
+/* Dark Mode Vivid Crimson Accents */
+html.dark .iris-danger-text {
+    color: #ff4d57;
+}
+
+html.dark .iris-danger-solid {
+    background-color: #dc2626;
+    border-color: #f87171;
+    color: #ffffff;
+}
+
+html.dark .iris-danger-tint {
+    background-color: rgba(220, 38, 38, 0.32);
+    border-color: rgba(239, 68, 68, 0.7);
+    color: #fee2e2;
+}
+
+html.dark .border-l-rose-500 {
+    border-left-color: #ef233c !important;
+}
+
+.iris-queue-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.25rem 0.45rem;
+    border-radius: 0.4rem;
+    font-size: 11px;
+    font-weight: 500;
+    color: hsl(var(--muted-foreground));
+    white-space: nowrap;
+    transition: background-color 120ms ease, color 120ms ease;
+    cursor: pointer;
+}
+
+.iris-queue-tab:hover {
+    color: hsl(var(--foreground));
+    background-color: hsl(var(--muted) / 0.55);
+}
+
+.iris-queue-tab.active {
+    background-color: hsl(var(--primary));
+    color: hsl(var(--primary-foreground));
+    font-weight: 600;
+}
+
+.iris-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    line-height: 1.2;
+    padding: 0.05rem 0.35rem;
+    border-radius: 0.25rem;
+    border: 1px solid hsl(var(--border));
+    background-color: hsl(var(--muted) / 0.5);
+    color: hsl(var(--muted-foreground));
+}
+
+/* Contingency Rooms Directory Severity Tiles */
+.soc-rooms-grid-bed {
+    background-color: hsl(var(--muted) / 0.25);
+}
+
+html.dark .soc-rooms-grid-bed {
+    background-color: hsl(210 18% 19%);
+}
+
+.soc-room-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    border-radius: 0.75rem;
+    border: 1px solid transparent;
+    border-top-width: 3px;
+    padding: 1rem;
+    text-align: left;
+    cursor: pointer;
+    transition: transform 150ms ease, box-shadow 150ms ease, border-color 150ms ease, filter 150ms ease;
+}
+
+.soc-room-tile:hover {
+    transform: translateY(-2px);
+}
+
+.soc-room-tile:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+}
+
+.soc-room-tile-stat {
+    background-color: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 0.5rem;
+}
+
+html.dark .soc-room-tile-stat {
+    background-color: rgba(15, 23, 30, 0.36);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.soc-room-tile-critical {
+    background: linear-gradient(155deg, #ffe4e6 0%, #fff1f2 100%);
+    border-color: #fda4af;
+    border-top-color: #dc2626;
+}
+
+.soc-room-tile-critical:hover {
+    border-color: #f43f5e;
+    box-shadow: 0 8px 20px rgba(220, 38, 38, 0.14);
+}
+
+html.dark .soc-room-tile-critical {
+    background: linear-gradient(155deg, rgba(220, 38, 38, 0.44) 0%, rgba(153, 27, 27, 0.34) 100%), #312126;
+    border-color: rgba(248, 113, 113, 0.56);
+    border-top-color: #ef233c;
+}
+
+html.dark .soc-room-tile-critical:hover {
+    border-color: rgba(255, 77, 87, 0.92);
+    box-shadow: 0 8px 22px rgba(220, 38, 38, 0.28);
+}
+
+.soc-room-tile-high {
+    background: linear-gradient(155deg, #fef3c7 0%, #fffbeb 100%);
+    border-color: #fcd34d;
+    border-top-color: #d97706;
+}
+
+.soc-room-tile-high:hover {
+    border-color: #d97706;
+    box-shadow: 0 8px 20px rgba(217, 119, 6, 0.14);
+}
+
+html.dark .soc-room-tile-high {
+    background: linear-gradient(155deg, rgba(217, 119, 6, 0.40) 0%, rgba(146, 64, 14, 0.30) 100%), #332c22;
+    border-color: rgba(251, 191, 36, 0.52);
+    border-top-color: #f59e0b;
+}
+
+html.dark .soc-room-tile-high:hover {
+    border-color: rgba(245, 158, 11, 0.90);
+    box-shadow: 0 8px 22px rgba(217, 119, 6, 0.24);
+}
+
+.soc-room-tile-medium {
+    background: linear-gradient(155deg, #fef9c3 0%, #fefce8 100%);
+    border-color: #fde047;
+    border-top-color: #ca8a04;
+}
+
+.soc-room-tile-medium:hover {
+    border-color: #ca8a04;
+    box-shadow: 0 8px 20px rgba(202, 138, 4, 0.13);
+}
+
+html.dark .soc-room-tile-medium {
+    background: linear-gradient(155deg, rgba(202, 138, 4, 0.32) 0%, rgba(133, 77, 14, 0.24) 100%), #323224;
+    border-color: rgba(250, 204, 21, 0.46);
+    border-top-color: #eab308;
+}
+
+html.dark .soc-room-tile-medium:hover {
+    border-color: rgba(250, 204, 21, 0.85);
+    box-shadow: 0 8px 22px rgba(202, 138, 4, 0.20);
+}
+
+.soc-room-tile-low {
+    background: linear-gradient(155deg, #e0f2fe 0%, #f0f9ff 100%);
+    border-color: #7dd3fc;
+    border-top-color: #0284c7;
+}
+
+.soc-room-tile-low:hover {
+    border-color: #0284c7;
+    box-shadow: 0 8px 20px rgba(2, 132, 199, 0.13);
+}
+
+html.dark .soc-room-tile-low {
+    background: linear-gradient(155deg, rgba(14, 165, 233, 0.30) 0%, rgba(3, 105, 161, 0.24) 100%), #24333f;
+    border-color: rgba(56, 189, 248, 0.46);
+    border-top-color: #38bdf8;
+}
+
+html.dark .soc-room-tile-low:hover {
+    border-color: rgba(56, 189, 248, 0.85);
+    box-shadow: 0 8px 22px rgba(14, 165, 233, 0.22);
+}
+
+.soc-room-tile.soc-room-tile-archived {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    opacity: 0.82;
+}
+
+.soc-room-tile.soc-room-tile-archived:hover {
+    opacity: 1;
+}
+
+html.dark .soc-room-tile.soc-room-tile-archived {
+    background: #2a343d;
+    border-color: rgba(148, 163, 184, 0.32);
+    opacity: 0.80;
+}
+
+html.dark .soc-room-tile.soc-room-tile-archived:hover {
+    opacity: 1;
+}

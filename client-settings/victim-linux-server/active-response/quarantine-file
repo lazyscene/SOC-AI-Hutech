@@ -1,0 +1,139 @@
+#!/usr/bin/python3
+"""Wazuh Active Response script to quarantine a suspicious file safely."""
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+from datetime import datetime, timezone
+
+AR_LOG_PATH = os.environ.get("WAZUH_AR_LOG", "/var/ossec/logs/active-responses.log")
+QUARANTINE_DIR = os.environ.get("WAZUH_QUARANTINE_DIR", "/var/ossec/quarantine")
+
+PROTECTED_EXACT = {"/"}
+PROTECTED_PREFIXES = (
+    "/bin/",
+    "/sbin/",
+    "/usr/bin/",
+    "/usr/sbin/",
+    "/lib/",
+    "/lib64/",
+    "/etc/passwd",
+    "/etc/shadow",
+    "/boot/",
+    "/var/ossec/",
+    "/proc/",
+    "/sys/",
+    "/dev/",
+)
+
+
+def log_ar(message: str) -> None:
+    ts = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+    try:
+        os.makedirs(os.path.dirname(AR_LOG_PATH), exist_ok=True)
+        with open(AR_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"{ts} active-response/bin/quarantine-file: {message}\n")
+    except OSError:
+        pass
+
+
+def is_protected_path(raw_path: str) -> bool:
+    for candidate in (os.path.abspath(raw_path), os.path.realpath(raw_path)):
+        norm = candidate.rstrip("/") or "/"
+        if norm in PROTECTED_EXACT:
+            return True
+        for prefix in PROTECTED_PREFIXES:
+            stripped = prefix.rstrip("/")
+            if norm == stripped or candidate.startswith(prefix):
+                return True
+    return False
+
+
+def extract_target_path(payload: dict) -> str:
+    params = payload.get("parameters") or {}
+    extra_args = params.get("extra_args") or []
+    if len(extra_args) >= 2 and str(extra_args[0]).strip().lower() == "quarantine":
+        return str(extra_args[1]).strip()
+    if extra_args:
+        return str(extra_args[0]).strip()
+    alert = params.get("alert") or {}
+    syscheck = alert.get("syscheck") or {}
+    return str(syscheck.get("path") or "").strip()
+
+
+def sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def main() -> int:
+    raw = sys.stdin.readline().strip()
+    if not raw:
+        return 0
+    try:
+        payload = json.loads(raw)
+    except Exception as exc:
+        log_ar(f"ERROR invalid stdin JSON: {exc}")
+        return 0
+
+    command = str(payload.get("command") or "").strip().lower()
+    if command == "delete":
+        log_ar("INFO ignoring delete command (quarantine persists)")
+        return 0
+
+    target = extract_target_path(payload)
+    if not target:
+        log_ar("WARNING missing target file path in payload")
+        return 0
+
+    if is_protected_path(target):
+        log_ar(f"REFUSED protected path: {target}")
+        return 0
+
+    real_target = os.path.realpath(target)
+    if not os.path.isfile(real_target):
+        log_ar(f"INFO target file not found or not regular file: {target}")
+        return 0
+
+    os.makedirs(QUARANTINE_DIR, mode=0o700, exist_ok=True)
+    os.chmod(QUARANTINE_DIR, 0o700)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    base = os.path.basename(real_target) or "unknown"
+    dest = os.path.join(QUARANTINE_DIR, f"{stamp}_{base}.quarantined")
+    if os.path.exists(dest):
+        dest = os.path.join(QUARANTINE_DIR, f"{stamp}_{os.getpid()}_{base}.quarantined")
+
+    file_hash = sha256_file(real_target)
+    orig_mode = oct(os.stat(real_target).st_mode & 0o777)
+
+    shutil.move(real_target, dest)
+    os.chmod(dest, 0o000)
+
+    meta = {
+        "original_path": target,
+        "resolved_path": real_target,
+        "quarantined_path": dest,
+        "sha256": file_hash,
+        "original_mode": orig_mode,
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    meta_path = f"{dest}.meta.json"
+    with open(meta_path, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=2)
+    os.chmod(meta_path, 0o600)
+
+    log_ar(f"QUARANTINED {target} -> {dest} (sha256={file_hash})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

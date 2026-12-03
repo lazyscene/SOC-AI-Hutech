@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Báo cáo Benchmark SOC AI Agent — pilot_v0</title>
+<style>
+  :root { --bg:#f8fafc; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#475569; --blue:#2563eb; --green:#16a34a; --amber:#d97706; --red:#dc2626; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:28px 20px 48px; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; line-height:1.5; }
+  .wrap { max-width:1120px; margin:0 auto; }
+  .topbar { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:20px; flex-wrap:wrap; }
+  h1 { margin:0 0 6px; font-size:22px; letter-spacing:-0.01em; }
+  h2 { margin:0 0 12px; font-size:16px; color:#1e293b; border-left:4px solid var(--blue); padding-left:10px; }
+  h3 { margin:0 0 10px; font-size:14px; color:#334155; }
+  .meta { font-size:13px; color:var(--muted); }
+  .btn-print { background:#0f172a; color:#fff; border:none; border-radius:8px; padding:9px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+  .btn-print:hover { background:#1e293b; }
+  .summary-box { background:#eff6ff; border:1px solid #bfdbfe; border-radius:12px; padding:14px 18px; margin-bottom:18px; font-size:14px; color:#1e3a8a; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; margin-bottom:18px; }
+  .kpi { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px 18px; }
+  .kpi-label { font-size:12px; font-weight:600; text-transform:uppercase; color:var(--muted); letter-spacing:0.03em; }
+  .kpi-val { font-size:28px; font-weight:800; margin:6px 0 4px; font-variant-numeric:tabular-nums; }
+  .kpi-sub { font-size:12.5px; color:var(--muted); }
+  .grid-2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(440px,1fr)); gap:16px; margin-bottom:18px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:18px; }
+  .grid-2 .card { margin-bottom:0; }
+  .chart-svg { width:100%; height:auto; display:block; }
+  table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+  th, td { padding:9px 10px; border-bottom:1px solid var(--border); text-align:left; vertical-align:top; }
+  th { background:#f1f5f9; color:#334155; font-weight:700; font-size:12px; }
+  .num { text-align:right; white-space:nowrap; }
+  tr.row-hl { background:#eff6ff; font-weight:700; }
+  .cm-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }
+  .cm-cell { border-radius:8px; padding:10px 12px; font-size:13px; }
+  .cm-tp { background:#dcfce7; color:#14532d; }
+  .cm-tn { background:#dbeafe; color:#1e3a8a; }
+  .cm-fp { background:#fef3c7; color:#78350f; }
+  .cm-fn { background:#fee2e2; color:#7f1d1d; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:700; }
+  .b-green { background:#dcfce7; color:#166534; }
+  .b-red { background:#fee2e2; color:#991b1b; }
+  .b-amber { background:#fef3c7; color:#92400e; }
+  .b-slate { background:#e2e8f0; color:#334155; }
+  ul.wins { margin:6px 0 0 18px; padding:0; font-size:13px; color:#334155; }
+  ul.wins li { margin-bottom:4px; }
+  code { background:#f1f5f9; padding:1px 5px; border-radius:4px; font-size:12px; }
+  .subblock { margin-top:16px; }
+  @media print { body { background:#fff; padding:0; } .btn-print { display:none; } .card,.kpi { break-inside:avoid; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div>
+      <h1>Báo cáo Đánh giá SOC AI Agent — <code>pilot_v0</code></h1>
+      <div class="meta">
+        Dữ liệu: <code>benchmark/results/predictions_pilot_v0.jsonl</code> · Tổng <b>31</b> mẫu (<b>13</b> Tấn công thật, <b>18</b> Cảnh báo giả) ·
+        <code>SUSPICIOUS = positive</code> · ERROR=0 · UNKNOWN=0 · TI Rate-limit=0
+      </div>
+    </div>
+    <button class="btn-print" onclick="window.print()">In / Xuất PDF</button>
+  </div>
+
+  <div class="summary-box">
+    <b>Kết luận nhanh:</b> Hệ thống <b>Wazuh + AI Agent (<code>qwen3.5:4b</code>)</b> đạt <b>F1 = 66.67%</b>
+    (vượt Baseline 1: 59.09% và Baseline 2: 48.00%), giảm <b>61.11%</b> cảnh báo giả
+    (11/18), chỉ bỏ sót <b>3</b> ca tấn công (FNR 23.08% so với 53.85% của Baseline 2).
+  </div>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">1. Giảm cảnh báo giả (FP Reduction)</div>
+      <div class="kpi-val" style="color:var(--blue)">61.11%</div>
+      <div class="kpi-sub">Lọc đúng 11/18 ca · 7 ca SUSPICIOUS · 0 ca gán nhầm TP</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">2. Bỏ sót cảnh báo thật (Missed TP)</div>
+      <div class="kpi-val" style="color:var(--red)">3 ca (23.08%)</div>
+      <div class="kpi-sub">Bắt đúng 10/13 tấn công · Recall 76.92% · F1 66.67%</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">3. Thời gian xử lý (Latency)</div>
+      <div class="kpi-val" style="color:var(--green)">38.15s</div>
+      <div class="kpi-sub">P50: 34.24s · P95: 57.83s · LLM-invoked: 31 mẫu</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">4. Phản ứng sai &amp; Safety Gate</div>
+      <div class="kpi-val" style="color:var(--amber)">N/A</div>
+      <div class="kpi-sub">Cần chạy lại run_benchmark.py mới</div>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h2>So sánh trực quan với Luật tĩnh Wazuh</h2>
+      <svg viewBox="0 0 560 290" class="chart-svg" role="img" aria-label="Baseline comparison bar chart">
+<rect x="44" y="10" width="11" height="11" rx="2" fill="#94a3b8"/>
+<text x="60" y="19" font-size="11" fill="#334155" font-weight="600">Baseline 1 (&gt;=6)</text>
+<rect x="209" y="10" width="11" height="11" rx="2" fill="#f59e0b"/>
+<text x="225" y="19" font-size="11" fill="#334155" font-weight="600">Baseline 2 (&gt;=10)</text>
+<rect x="374" y="10" width="11" height="11" rx="2" fill="#2563eb"/>
+<text x="390" y="19" font-size="11" fill="#334155" font-weight="600">AI Agent (qwen3.5)</text>
+<line x1="44" y1="244.0" x2="542" y2="244.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="36" y="247.5" text-anchor="end" font-size="10" fill="#64748b">0%</text>
+<line x1="44" y1="193.5" x2="542" y2="193.5" stroke="#e2e8f0" stroke-width="1"/>
+<text x="36" y="197.0" text-anchor="end" font-size="10" fill="#64748b">25%</text>
+<line x1="44" y1="143.0" x2="542" y2="143.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="36" y="146.5" text-anchor="end" font-size="10" fill="#64748b">50%</text>
+<line x1="44" y1="92.5" x2="542" y2="92.5" stroke="#e2e8f0" stroke-width="1"/>
+<text x="36" y="96.0" text-anchor="end" font-size="10" fill="#64748b">75%</text>
+<line x1="44" y1="42.0" x2="542" y2="42.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="36" y="45.5" text-anchor="end" font-size="10" fill="#64748b">100%</text>
+<rect x="64.2" y="244.0" width="24" height="1.5" rx="3" fill="#94a3b8"/>
+<text x="76.2" y="240.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">0%</text>
+<rect x="94.2" y="109.3" width="24" height="134.7" rx="3" fill="#f59e0b"/>
+<text x="106.2" y="105.3" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">67%</text>
+<rect x="124.2" y="120.6" width="24" height="123.4" rx="3" fill="#2563eb"/>
+<text x="136.2" y="116.6" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">61%</text>
+<text x="106.2" y="274" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">Giảm FP (%)</text>
+<rect x="188.8" y="42.0" width="24" height="202.0" rx="3" fill="#94a3b8"/>
+<text x="200.8" y="40.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">100%</text>
+<rect x="218.8" y="150.8" width="24" height="93.2" rx="3" fill="#f59e0b"/>
+<text x="230.8" y="146.8" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">46%</text>
+<rect x="248.8" y="88.6" width="24" height="155.4" rx="3" fill="#2563eb"/>
+<text x="260.8" y="84.6" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">77%</text>
+<text x="230.8" y="274" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">Recall (%)</text>
+<rect x="313.2" y="124.6" width="24" height="119.4" rx="3" fill="#94a3b8"/>
+<text x="325.2" y="120.6" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">59%</text>
+<rect x="343.2" y="147.0" width="24" height="97.0" rx="3" fill="#f59e0b"/>
+<text x="355.2" y="143.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">48%</text>
+<rect x="373.2" y="109.3" width="24" height="134.7" rx="3" fill="#2563eb"/>
+<text x="385.2" y="105.3" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">67%</text>
+<text x="355.2" y="274" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">F1-Score (%)</text>
+<rect x="437.8" y="244.0" width="24" height="1.5" rx="3" fill="#94a3b8"/>
+<text x="449.8" y="240.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">0%</text>
+<rect x="467.8" y="135.2" width="24" height="108.8" rx="3" fill="#f59e0b"/>
+<text x="479.8" y="131.2" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">54%</text>
+<rect x="497.8" y="197.4" width="24" height="46.6" rx="3" fill="#2563eb"/>
+<text x="509.8" y="193.4" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">23%</text>
+<text x="479.8" y="274" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">Bỏ sót FNR (%)</text>
+</svg>
+    </div>
+    <div class="card">
+      <h2>Phân bố kết quả & Ma trận nhầm lẫn</h2>
+      <svg viewBox="0 0 340 250" class="chart-svg" role="img" aria-label="Classification outcome donut chart">
+<circle cx="105" cy="122" r="64" fill="none" stroke="#f1f5f9" stroke-width="26"/>
+<circle cx="105" cy="122" r="64" fill="none" stroke="#16a34a" stroke-width="26" stroke-dasharray="129.72 402.12" stroke-dashoffset="-0.00" transform="rotate(-90 105 122)"/>
+<circle cx="105" cy="122" r="64" fill="none" stroke="#2563eb" stroke-width="26" stroke-dasharray="142.69 402.12" stroke-dashoffset="-129.72" transform="rotate(-90 105 122)"/>
+<circle cx="105" cy="122" r="64" fill="none" stroke="#f59e0b" stroke-width="26" stroke-dasharray="90.80 402.12" stroke-dashoffset="-272.41" transform="rotate(-90 105 122)"/>
+<circle cx="105" cy="122" r="64" fill="none" stroke="#dc2626" stroke-width="26" stroke-dasharray="38.92 402.12" stroke-dashoffset="-363.21" transform="rotate(-90 105 122)"/>
+<text x="105" y="118" text-anchor="middle" font-size="22" font-weight="800" fill="#0f172a">31</text>
+<text x="105" y="136" text-anchor="middle" font-size="11" fill="#64748b">Tổng mẫu</text>
+<rect x="195" y="35" width="10" height="10" rx="2" fill="#16a34a"/>
+<text x="210" y="44" font-size="10.5" fill="#334155" font-weight="600">TP: 10 (32%)</text>
+<rect x="195" y="69" width="10" height="10" rx="2" fill="#2563eb"/>
+<text x="210" y="78" font-size="10.5" fill="#334155" font-weight="600">TN: 11 (35%)</text>
+<rect x="195" y="103" width="10" height="10" rx="2" fill="#f59e0b"/>
+<text x="210" y="112" font-size="10.5" fill="#334155" font-weight="600">FP: 7 (23%)</text>
+<rect x="195" y="137" width="10" height="10" rx="2" fill="#dc2626"/>
+<text x="210" y="146" font-size="10.5" fill="#334155" font-weight="600">FN: 3 (10%)</text>
+<rect x="195" y="171" width="10" height="10" rx="2" fill="#64748b"/>
+<text x="210" y="180" font-size="10.5" fill="#334155" font-weight="600">UNKNOWN / ERROR: 0 (0%)</text>
+</svg>
+      <div class="cm-grid">
+        <div class="cm-cell cm-tp"><b>TP = 10</b> (Bắt đúng tấn công)</div>
+        <div class="cm-cell cm-fn"><b>FN = 3</b> (Bỏ sót tấn công)</div>
+        <div class="cm-cell cm-fp"><b>FP = 7</b> (Giả -> SUSPICIOUS/TP)</div>
+        <div class="cm-cell cm-tn"><b>TN = 11</b> (Lọc đúng cảnh báo giả)</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid-2" style="margin-top:18px">
+    <div class="card">
+      <h2>Phân bố thời gian xử lý (Latency)</h2>
+      <svg viewBox="0 0 520 240" class="chart-svg" role="img" aria-label="Latency distribution histogram">
+<line x1="40" y1="196.0" x2="502" y2="196.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="32" y="199.5" text-anchor="end" font-size="10" fill="#64748b">0</text>
+<line x1="40" y1="154.0" x2="502" y2="154.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="32" y="157.5" text-anchor="end" font-size="10" fill="#64748b">3</text>
+<line x1="40" y1="112.0" x2="502" y2="112.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="32" y="115.5" text-anchor="end" font-size="10" fill="#64748b">6</text>
+<line x1="40" y1="70.0" x2="502" y2="70.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="32" y="73.5" text-anchor="end" font-size="10" fill="#64748b">9</text>
+<line x1="40" y1="28.0" x2="502" y2="28.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="32" y="31.5" text-anchor="end" font-size="10" fill="#64748b">12</text>
+<rect x="60.3" y="140.0" width="51.7" height="56.0" rx="4" fill="#0ea5e9"/>
+<text x="86.2" y="135.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">4</text>
+<text x="86.2" y="224" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">&lt;25s</text>
+<rect x="152.7" y="28.0" width="51.7" height="168.0" rx="4" fill="#0ea5e9"/>
+<text x="178.6" y="24.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">12</text>
+<text x="178.6" y="224" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">25-35s</text>
+<rect x="245.1" y="112.0" width="51.7" height="84.0" rx="4" fill="#0ea5e9"/>
+<text x="271.0" y="107.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">6</text>
+<text x="271.0" y="224" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">35-45s</text>
+<rect x="337.5" y="98.0" width="51.7" height="98.0" rx="4" fill="#0ea5e9"/>
+<text x="363.4" y="93.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">7</text>
+<text x="363.4" y="224" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">45-55s</text>
+<rect x="429.9" y="168.0" width="51.7" height="28.0" rx="4" fill="#0ea5e9"/>
+<text x="455.8" y="163.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">2</text>
+<text x="455.8" y="224" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">&gt;=55s</text>
+<text x="502" y="16" text-anchor="end" font-size="10.5" fill="#475569">Min 22.0s · P50 34.2s · Mean 38.1s · P95 57.8s · Max 65.7s</text>
+</svg>
+    </div>
+    <div class="card">
+      <h2>Lợi thế tại vùng ranh giới ngưỡng Lv.10</h2>
+      <svg viewBox="0 0 520 210" class="chart-svg" role="img" aria-label="Threshold edge comparison">
+<text x="16" y="26" font-size="11" font-weight="600" fill="#1e293b">Bắt tấn công Lv.&lt;10 (AI Agent)</text>
+<rect x="16" y="32" width="340" height="14" rx="4" fill="#f1f5f9"/>
+<rect x="16" y="32" width="291.4" height="14" rx="4" fill="#16a34a"/>
+<text x="366" y="43" font-size="11" font-weight="700" fill="#334155">85.7% (6/7 ca)</text>
+<text x="16" y="71" font-size="11" font-weight="600" fill="#1e293b">Bắt tấn công Lv.&lt;10 (Baseline 2)</text>
+<rect x="16" y="77" width="340" height="14" rx="4" fill="#f1f5f9"/>
+<rect x="16" y="77" width="2.0" height="14" rx="4" fill="#94a3b8"/>
+<text x="366" y="88" font-size="11" font-weight="700" fill="#334155">0.0% (0/7 ca (bỏ sót hết))</text>
+<text x="16" y="116" font-size="11" font-weight="600" fill="#1e293b">Lọc cảnh báo giả Lv.&gt;=10 (AI Agent)</text>
+<rect x="16" y="122" width="340" height="14" rx="4" fill="#f1f5f9"/>
+<rect x="16" y="122" width="226.7" height="14" rx="4" fill="#2563eb"/>
+<text x="366" y="133" font-size="11" font-weight="700" fill="#334155">66.7% (4/6 ca)</text>
+<text x="16" y="161" font-size="11" font-weight="600" fill="#1e293b">Lọc cảnh báo giả Lv.&gt;=10 (Baseline 2)</text>
+<rect x="16" y="167" width="340" height="14" rx="4" fill="#f1f5f9"/>
+<rect x="16" y="167" width="2.0" height="14" rx="4" fill="#94a3b8"/>
+<text x="366" y="178" font-size="11" font-weight="700" fill="#334155">0.0% (0/6 ca (báo nhầm hết))</text>
+</svg>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:18px">
+    <h2>Bảng đối sánh chi tiết Baseline vs. AI Agent</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Phương pháp</th><th class="num">Giảm FP</th><th class="num">Bỏ sót TP</th><th class="num">FNR</th>
+          <th class="num">Accuracy</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">F1-Score</th><th class="num">Latency Mean / P50 / P95</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Baseline 1: Wazuh mặc định (level >= 6)</td>
+          <td class="num">0.00%</td><td class="num">0</td><td class="num">0.00%</td>
+          <td class="num">41.94%</td><td class="num">41.94%</td><td class="num">100.00%</td>
+          <td class="num">59.09%</td><td class="num">~0.000s (Static)</td>
+        </tr>
+        <tr>
+          <td>Baseline 2: Wazuh siết ngưỡng (level >= 10)</td>
+          <td class="num">66.67%</td><td class="num">7</td><td class="num">53.85%</td>
+          <td class="num">58.06%</td><td class="num">50.00%</td><td class="num">46.15%</td>
+          <td class="num">48.00%</td><td class="num">~0.000s (Static)</td>
+        </tr>
+        <tr class="row-hl">
+          <td>Hệ thống đề xuất: Wazuh + AI Agent (qwen3.5:4b)</td>
+          <td class="num">61.11%</td><td class="num">3</td><td class="num">23.08%</td>
+          <td class="num">67.74%</td><td class="num">58.82%</td><td class="num">76.92%</td>
+          <td class="num">66.67%</td><td class="num">38.15s / 34.24s / 57.83s</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h2>Ca tiêu biểu AI xử lý vượt trội ngưỡng tĩnh</h2>
+      <h3>Tấn công Lv.&lt;10 được phát hiện (6/7)</h3>
+      <ul class="wins"><li><code>BM-0019</code> — <code>Rule 100200</code> (Lv.7): Suricata NIDS alert: 1:2066044:1 detected from 192.168.214.1 to 192.1…</li><li><code>BM-0022</code> — <code>Rule 5758</code> (Lv.8): Maximum authentication attempts exceeded.</li><li><code>BM-0026</code> — <code>Rule 100200</code> (Lv.7): Suricata NIDS alert: 1:2228000:1 detected from 192.168.214.1 to 192.1…</li><li><code>BM-0028</code> — <code>Rule 554</code> (Lv.5): File added to the system.</li></ul>
+      <h3 style="margin-top:12px">Cảnh báo giả Lv.&gt;=10 được lọc đúng (4/6)</h3>
+      <ul class="wins"><li><code>BM-0010</code> — <code>Rule 2502</code> (Lv.10): syslog: User missed the password more than one time</li><li><code>BM-0011</code> — <code>Rule 5712</code> (Lv.10): sshd: brute force trying to get access to the system. Non existent us…</li><li><code>BM-0014</code> — <code>Rule 61640</code> (Lv.12): Sysmon - Suspicious Process - explorer.exe</li><li><code>BM-0018</code> — <code>Rule 40112</code> (Lv.12): Multiple authentication failures followed by a success.</li></ul>
+    </div>
+    <div class="card">
+      <h2>Thống kê theo nhóm kịch bản</h2>
+      <table>
+        <thead>
+          <tr><th>Kịch bản</th><th class="num">Tổng</th><th class="num">TP</th><th class="num">TN</th><th class="num">FP</th><th class="num">FN</th><th class="num">UNK/ERR</th><th class="num">Acc</th><th class="num">Giảm FP</th><th class="num">FNR</th><th class="num">Latency</th></tr>
+        </thead>
+        <tbody><tr><td><code>attack_pilot</code></td><td class="num">13</td><td class="num">10</td><td class="num">0</td><td class="num">0</td><td class="num">3</td><td class="num">0</td><td class="num">76.9%</td><td class="num">—</td><td class="num">23.1%</td><td class="num">37.18s</td></tr><tr><td><code>benign_admin_pilot</code></td><td class="num">18</td><td class="num">0</td><td class="num">11</td><td class="num">7</td><td class="num">0</td><td class="num">0</td><td class="num">61.1%</td><td class="num">61.1%</td><td class="num">—</td><td class="num">38.85s</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:18px">
+    <h2>Phân tích các ca lỗi / chưa chuẩn (10 mẫu)</h2>
+    <div class="meta">Chi tiết lý do & danh sách tool gọi ra xem tại CSV: <code>errors_pilot_v0.csv</code></div>
+    <div class="subblock"><h3>1) Cảnh báo thật bị bỏ sót (FN) <span class="badge b-slate">3 ca</span></h3><table><thead><tr><th>Mã mẫu</th><th>Rule (Level)</th><th>Mô tả cảnh báo</th><th>AI phán quyết</th><th class="num">Latency</th></tr></thead><tbody><tr><td><code>BM-0021</code></td><td><code>Rule 5712</code> (Lv.10)</td><td>sshd: brute force trying to get access to the system. Non existent user.</td><td><span class="badge b-green">FALSE_POSITIVE</span></td><td class="num">24.49s</td></tr><tr><td><code>BM-0024</code></td><td><code>Rule 5551</code> (Lv.10)</td><td>PAM: Multiple failed logins in a small period of time.</td><td><span class="badge b-green">FALSE_POSITIVE</span></td><td class="num">24.15s</td></tr><tr><td><code>BM-0025</code></td><td><code>Rule 100200</code> (Lv.7)</td><td>Suricata NIDS alert: 1:2228000:1 detected from 192.168.214.10 to 192.168.2…</td><td><span class="badge b-green">FALSE_POSITIVE</span></td><td class="num">26.89s</td></tr></tbody></table></div>
+    <div class="subblock"><h3>2) Cảnh báo giả chưa lọc được (FP) <span class="badge b-slate">7 ca</span></h3><table><thead><tr><th>Mã mẫu</th><th>Rule (Level)</th><th>Mô tả cảnh báo</th><th>AI phán quyết</th><th class="num">Latency</th></tr></thead><tbody><tr><td><code>BM-0007</code></td><td><code>Rule 5901</code> (Lv.8)</td><td>New group added to the system.</td><td><span class="badge b-amber">SUSPICIOUS</span></td><td class="num">52.18s</td></tr><tr><td><code>BM-0008</code></td><td><code>Rule 5902</code> (Lv.8)</td><td>New user added to the system.</td><td><span class="badge b-amber">SUSPICIOUS</span></td><td class="num">43.08s</td></tr><tr><td><code>BM-0009</code></td><td><code>Rule 550</code> (Lv.7)</td><td>Integrity checksum changed.</td><td><span class="badge b-amber">SUSPICIOUS</span></td><td class="num">46.50s</td></tr><tr><td><code>BM-0012</code></td><td><code>Rule 92213</code> (Lv.15)</td><td>Executable file dropped in folder commonly used by malware</td><td><span class="badge b-amber">SUSPICIOUS</span></td><td class="num">41.95s</td></tr><tr><td><code>BM-0013</code></td><td><code>Rule 92057</code> (Lv.12)</td><td>Powershell.exe spawned a powershell process which executed a base64 encode…</td><td><span class="badge b-amber">SUSPICIOUS</span></td><td class="num">40.94s</td></tr><tr><td><code>BM-0015</code></td><td><code>Rule 92073</code> (Lv.6)</td><td>Powershell executing certutil to decode a file</td><td><span class="badge b-amber">SUSPICIOUS</span></td><td class="num">34.24s</td></tr><tr><td><code>BM-0017</code></td><td><code>Rule 92203</code> (Lv.6)</td><td>Executable file created by powershell: C:\\Users\\victim2\\Downloads\\7z_s…</td><td><span class="badge b-amber">SUSPICIOUS</span></td><td class="num">65.69s</td></tr></tbody></table></div>
+    
+  </div>
+</div>
+</body>
+</html>

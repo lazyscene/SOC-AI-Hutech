@@ -1,0 +1,126 @@
+#!/usr/bin/python3
+"""Wazuh Active Response script to isolate an endpoint while preserving Wazuh Manager & SSH access."""
+
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from typing import List
+
+AR_LOG_PATH = os.environ.get("WAZUH_AR_LOG", "/var/ossec/logs/active-responses.log")
+OSSEC_CONF_PATH = os.environ.get("WAZUH_OSSEC_CONF", "/var/ossec/etc/ossec.conf")
+IPTABLES_BIN = os.environ.get("WAZUH_IPTABLES_BIN", "iptables")
+DEFAULT_MANAGER_IP = "192.168.171.34"
+
+CHAIN_IN = "WAZUH_ISO_IN"
+CHAIN_OUT = "WAZUH_ISO_OUT"
+
+
+def log_ar(message: str) -> None:
+    ts = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+    try:
+        os.makedirs(os.path.dirname(AR_LOG_PATH), exist_ok=True)
+        with open(AR_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"{ts} active-response/bin/isolate-endpoint: {message}\n")
+    except OSError:
+        pass
+
+
+def run_ipt(args: List[str]) -> subprocess.CompletedProcess:
+    return subprocess.run([IPTABLES_BIN, *args], capture_output=True, text=True)
+
+
+def get_manager_ip() -> str:
+    try:
+        with open(OSSEC_CONF_PATH, "r", encoding="utf-8") as fh:
+            raw = fh.read()
+        root = ET.fromstring(f"<root>\n{raw}\n</root>")
+        for addr in root.findall(".//client/server/address"):
+            if addr.text:
+                cand = addr.text.strip()
+                ipaddress.ip_address(cand)
+                return cand
+    except Exception:
+        pass
+    return DEFAULT_MANAGER_IP
+
+
+def remove_isolation() -> None:
+    for parent, chain in (("INPUT", CHAIN_IN), ("OUTPUT", CHAIN_OUT)):
+        for _ in range(20):
+            res = run_ipt(["-D", parent, "-j", chain])
+            if res.returncode != 0:
+                break
+    for chain in (CHAIN_IN, CHAIN_OUT):
+        run_ipt(["-F", chain])
+        run_ipt(["-X", chain])
+
+
+def apply_isolation(manager_ip: str) -> None:
+    for chain in (CHAIN_IN, CHAIN_OUT):
+        run_ipt(["-N", chain])
+        res_f = run_ipt(["-F", chain])
+        if res_f.returncode != 0:
+            raise RuntimeError(f"Failed to flush {chain}: {res_f.stderr.strip()}")
+
+    in_rules = [
+        ["-A", CHAIN_IN, "-i", "lo", "-j", "RETURN"],
+        ["-A", CHAIN_IN, "-s", manager_ip, "-p", "tcp", "--sport", "1514", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"],
+        ["-A", CHAIN_IN, "-s", manager_ip, "-p", "tcp", "--sport", "1515", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"],
+        ["-A", CHAIN_IN, "-s", manager_ip, "-p", "tcp", "--dport", "22", "-j", "RETURN"],
+        ["-A", CHAIN_IN, "-j", "DROP"],
+    ]
+    out_rules = [
+        ["-A", CHAIN_OUT, "-o", "lo", "-j", "RETURN"],
+        ["-A", CHAIN_OUT, "-d", manager_ip, "-p", "tcp", "--dport", "1514", "-j", "RETURN"],
+        ["-A", CHAIN_OUT, "-d", manager_ip, "-p", "tcp", "--dport", "1515", "-j", "RETURN"],
+        ["-A", CHAIN_OUT, "-d", manager_ip, "-p", "tcp", "--sport", "22", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"],
+        ["-A", CHAIN_OUT, "-j", "DROP"],
+    ]
+
+    for rule in in_rules + out_rules:
+        res = run_ipt(rule)
+        if res.returncode != 0:
+            raise RuntimeError(f"Failed rule {' '.join(rule)}: {res.stderr.strip()}")
+
+    for parent, chain in (("INPUT", CHAIN_IN), ("OUTPUT", CHAIN_OUT)):
+        chk = run_ipt(["-C", parent, "-j", chain])
+        if chk.returncode != 0:
+            ins = run_ipt(["-I", parent, "1", "-j", chain])
+            if ins.returncode != 0:
+                raise RuntimeError(f"Failed jump {parent}->{chain}: {ins.stderr.strip()}")
+
+
+def main() -> int:
+    raw = sys.stdin.readline().strip()
+    if not raw:
+        return 0
+    try:
+        payload = json.loads(raw)
+    except Exception as exc:
+        log_ar(f"ERROR invalid stdin JSON: {exc}")
+        return 0
+
+    command = str(payload.get("command") or "").strip().lower()
+    extra_args = (payload.get("parameters") or {}).get("extra_args") or []
+    mode = str(extra_args[0]).strip() if extra_args else "isolate"
+
+    if command == "delete":
+        remove_isolation()
+        log_ar(f"UNISOLATED via delete (mode={mode})")
+        return 0
+
+    manager_ip = get_manager_ip()
+    try:
+        apply_isolation(manager_ip)
+        log_ar(f"ISOLATED endpoint (mode={mode}, manager_ip={manager_ip})")
+    except Exception as exc:
+        log_ar(f"ERROR isolation failed: {exc}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

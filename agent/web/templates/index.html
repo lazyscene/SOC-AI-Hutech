@@ -1,104 +1,1228 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" class="dark">
 <head>
     <meta charset="UTF-8">
-    <title>AI SOC Command Center - Modular Visualizer</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MINI-SOC · AI Command Center</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/static/js/core/tailwind-config.js"></script>
+    <link rel="stylesheet" href="/static/css/iris-theme.css">
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen p-6 font-sans">
-    <div class="max-w-7xl mx-auto space-y-6">
-        <div class="flex justify-between items-center border-b border-slate-800 pb-4">
-            <div>
-                <h1 class="text-2xl font-bold text-cyan-400">🛡️ MINI SOC - AI AGENT VISUALIZE CENTER</h1>
-                <p class="text-sm text-slate-400">Hạ tầng Headless CLI điều phối tự động bởi Qwen LLM</p>
-            </div>
-            <button onclick="triggerSim()" class="bg-rose-600 hover:bg-rose-500 px-4 py-2 rounded-lg font-semibold text-sm shadow">
-                ⚡ Bắn Cảnh Báo Giả Lập (Test Qwen)
-            </button>
-        </div>
+<body class="h-screen w-full overflow-hidden antialiased text-sm selection:bg-blue-500/25">
+    <!-- Mobile Backdrop -->
+    <div id="mobile-sidebar-backdrop" onclick="toggleMobileSidebar(false)" class="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm hidden lg:hidden"></div>
 
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-            <h2 class="text-sm font-semibold text-slate-400 uppercase mb-3">Trạng Thái Phân Vùng Mạng (Topology)</h2>
-            <div class="grid grid-cols-4 gap-4 text-center items-center">
-                <div class="p-3 bg-slate-800 rounded-lg border border-rose-500/40">
-                    <div class="text-lg font-bold text-rose-400">🌐 WAN (Attacker)</div>
-                    <div class="text-xs text-slate-400">ens33 (192.168.63.0/24)</div>
-                </div>
-                <div class="p-3 bg-slate-800 rounded-lg border border-cyan-500/50">
-                    <div class="text-lg font-bold text-cyan-300">🔥 SOC Firewall/NIDS</div>
-                    <div class="text-xs text-slate-400">ens37 (192.168.214.2)</div>
-                </div>
-                <div class="p-3 bg-slate-800 rounded-lg border border-emerald-500/50">
-                    <div class="text-lg font-bold text-emerald-400">🖥️ Victim LAN</div>
-                    <div class="text-xs text-slate-400">Subnet 192.168.214.0/24</div>
-                </div>
-                <div class="p-3 bg-slate-800 rounded-lg border border-purple-500/50">
-                    <div class="text-lg font-bold text-purple-400">🧠 Qwen Model</div>
-                    <div class="text-xs text-slate-400">GPU Host (192.168.63.1:11434)</div>
-                </div>
+    <div class="flex h-screen w-full overflow-hidden bg-background">
+        <!-- LEFT SIDEBAR (IRIS App Shell Style) -->
+        <aside id="app-sidebar" class="fixed inset-y-0 left-0 z-50 flex w-60 shrink-0 -translate-x-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-200 lg:static lg:translate-x-0">
+            <!-- Brand Header (h-14 matches Topbar) -->
+            <div class="sidebar-brand-wrap flex h-14 shrink-0 items-center justify-between border-b border-sidebar-border px-4">
+                <a href="#dashboard" onclick="switchView('dashboard'); return false;" class="flex items-center gap-2.5 min-w-0">
+                    <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white dark:bg-amber-500/15 dark:text-amber-400 dark:border dark:border-amber-500/30 shadow-sm">
+                        <i data-lucide="shield-check" class="h-4 w-4"></i>
+                    </div>
+                    <div class="sidebar-brand-text min-w-0">
+                        <div class="font-bold tracking-wider text-xs text-foreground">MINI-SOC</div>
+                        <div class="text-[10px] font-mono text-muted-foreground">AI Command Center</div>
+                    </div>
+                </a>
+                <button onclick="toggleSidebarCollapse()" title="Thu gọn / Mở rộng Sidebar" class="hidden lg:inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-hover hover:text-foreground transition">
+                    <i data-lucide="menu" class="h-4 w-4"></i>
+                </button>
             </div>
-        </div>
 
-        <div class="grid grid-cols-4 gap-4">
-            <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
-                <div class="text-slate-400 text-xs">TỔNG CẢNH BÁO CLI</div>
-                <div id="st-total" class="text-3xl font-bold text-white mt-1">0</div>
+            <!-- Commander Profile Block -->
+            <div class="sidebar-profile-wrap flex items-center gap-3 border-b border-sidebar-border px-4 py-3">
+                <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-blue-600 text-xs font-bold text-white shadow-sm">
+                    SC
+                </div>
+                <div class="sidebar-profile-meta min-w-0 flex-1">
+                    <div class="truncate text-xs font-semibold text-foreground">SOC Commander</div>
+                    <div id="sidebar-clock" class="truncate font-mono text-[11px] text-muted-foreground">--/--/---- · --:--:--</div>
+                </div>
             </div>
-            <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
-                <div class="text-slate-400 text-xs">TRUE POSITIVE</div>
-                <div id="st-tp" class="text-3xl font-bold text-rose-400 mt-1">0</div>
-            </div>
-            <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
-                <div class="text-slate-400 text-xs">FALSE POSITIVE ĐÃ LỌC</div>
-                <div id="st-fp" class="text-3xl font-bold text-emerald-400 mt-1">0</div>
-            </div>
-            <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
-                <div class="text-slate-400 text-xs">IP ĐANG BỊ KHÓA</div>
-                <div id="st-blocked" class="text-sm font-mono text-amber-400 mt-2 break-all">Chưa có</div>
-            </div>
-        </div>
 
-        <div class="grid grid-cols-2 gap-6">
-            <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-                <h2 class="text-sm font-semibold text-cyan-400 uppercase mb-3">Luồng Suy Luận Thời Gian Thực (CLI Stream)</h2>
-                <div id="stream-box" class="space-y-2 h-96 overflow-y-auto font-mono text-xs bg-black/50 p-3 rounded-lg"></div>
+            <!-- Sidebar Navigation Groups -->
+            <nav class="flex-1 overflow-y-auto px-3 py-3 space-y-5" aria-label="Primary SOC Navigation">
+                <div>
+                    <div class="sidebar-section-title px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                        Overview
+                    </div>
+                    <div class="space-y-1">
+                        <button id="nav-dashboard" data-view="dashboard" onclick="switchView('dashboard')" class="sidebar-nav-btn w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition">
+                            <i data-lucide="layout-dashboard" class="h-4 w-4 shrink-0"></i>
+                            <span class="sidebar-label truncate">Dashboard</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="sidebar-section-title px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                        Investigation
+                    </div>
+                    <div class="space-y-1">
+                        <button id="btn-toggle-cases" data-view="cases" onclick="switchView('cases')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
+                            <span class="flex items-center gap-2.5 min-w-0">
+                                <i data-lucide="layers" class="h-4 w-4 shrink-0"></i>
+                                <span class="sidebar-label truncate">Cases</span>
+                            </span>
+                            <span id="btn-case-count" class="sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/25">0</span>
+                        </button>
+
+                        <button id="btn-toggle-alerts" data-view="alerts" onclick="switchView('alerts')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
+                            <span class="flex items-center gap-2.5 min-w-0">
+                                <i data-lucide="bell" class="h-4 w-4 shrink-0"></i>
+                                <span class="sidebar-label truncate">Alerts</span>
+                            </span>
+                            <span id="btn-alert-count" class="sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-blue-500/15 text-blue-600 dark:text-blue-300 border border-blue-500/25">0</span>
+                        </button>
+
+                        <button id="btn-toggle-rooms" data-view="rooms" onclick="switchView('rooms')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
+                            <span class="flex items-center gap-2.5 min-w-0">
+                                <i data-lucide="shield-alert" class="h-4 w-4 shrink-0"></i>
+                                <span class="sidebar-label truncate">Contingency Rooms</span>
+                            </span>
+                            <span id="btn-room-count" class="sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/25">1</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="sidebar-section-title px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                        Manage
+                    </div>
+                    <div class="space-y-1">
+                        <button id="btn-toggle-assets" data-view="assets" onclick="switchView('assets')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
+                            <span class="flex items-center gap-2.5 min-w-0">
+                                <i data-lucide="monitor" class="h-4 w-4 shrink-0"></i>
+                                <span class="sidebar-label truncate">Asset Manager</span>
+                            </span>
+                            <span id="btn-asset-count" class="sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25">0</span>
+                        </button>
+
+                        <button id="btn-toggle-misp" data-view="misp" onclick="switchView('misp')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
+                            <span class="flex items-center gap-2.5 min-w-0">
+                                <i data-lucide="database" class="h-4 w-4 shrink-0"></i>
+                                <span class="sidebar-label truncate">MISP IOC Vault</span>
+                            </span>
+                        </button>
+                    </div>
+                </div>
+            </nav>
+
+            <!-- Sidebar Footer -->
+            <div class="border-t border-sidebar-border px-4 py-3 text-[11px] text-muted-foreground">
+                <div class="flex items-center gap-2">
+                    <span class="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+                    <span class="sidebar-footer-text truncate font-medium text-foreground/80">pfSense + Wazuh + Qwen GPU</span>
+                </div>
+                <div class="sidebar-footer-text mt-1 font-mono text-[10px] text-muted-foreground/75">
+                    MINI-SOC v2.0 · MITRE ATT&amp;CK
+                </div>
             </div>
-            <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-                <h2 class="text-sm font-semibold text-purple-400 uppercase mb-3">Bảng Phán Quyết Sự Cố</h2>
-                <div id="decision-box" class="space-y-3 h-96 overflow-y-auto text-xs"></div>
-            </div>
+        </aside>
+
+        <!-- MAIN WORKSPACE COLUMN -->
+        <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+            <!-- TOPBAR (h-14) -->
+            <header class="iris-topbar z-30 flex h-14 shrink-0 items-center justify-between gap-3 px-4 sm:px-5">
+                <div class="flex min-w-0 items-center gap-2.5">
+                    <button onclick="toggleMobileSidebar(true)" class="lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:text-foreground">
+                        <i data-lucide="menu" class="h-4 w-4"></i>
+                    </button>
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="hidden sm:inline text-xs font-mono text-muted-foreground">MINI-SOC</span>
+                        <span class="hidden sm:inline text-muted-foreground/50">/</span>
+                        <h1 id="topbar-view-title" class="truncate text-sm font-semibold text-foreground">Dashboard</h1>
+                        <span id="topbar-context-pill" class="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
+                            ● pfSense &amp; TI Active
+                        </span>
+                    </div>
+                </div>
+
+                <div class="flex items-center gap-2">
+                    <!-- Quick Search (Ctrl+/) -->
+                    <div class="relative hidden md:block w-56 lg:w-64">
+                        <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                        <input id="global-search-input" oninput="onGlobalSearchInput()" onkeydown="onGlobalSearchKeydown(event)" type="text" placeholder="Search... (Ctrl + /)" class="iris-input w-full pl-8 pr-3 py-1.5 text-xs placeholder:text-muted-foreground/70">
+                    </div>
+
+                    <button id="btn-clear" onclick="clearBlocklist()" title="Xóa sạch SOC_BLOCKLIST trên pfSense" class="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-border bg-secondary/70 hover:bg-secondary px-2.5 py-1.5 text-xs font-medium text-foreground transition active:scale-95">
+                        <i data-lucide="eraser" class="h-3.5 w-3.5"></i>
+                        <span>Xóa Blocklist</span>
+                    </button>
+
+                    <button id="btn-sim" onclick="triggerSim()" class="inline-flex items-center gap-1.5 rounded-lg bg-red-600 hover:bg-red-500 dark:bg-[#dc2626] dark:hover:bg-[#ef4444] px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition active:scale-95">
+                        <i data-lucide="zap" class="h-3.5 w-3.5"></i>
+                        <span>Giả Lập Alert</span>
+                    </button>
+
+                    <button id="btn-theme-toggle" onclick="toggleTheme()" title="Chuyển đổi Dark / Light Mode" class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground transition">
+                        <span id="theme-toggle-icon" class="inline-flex items-center"><i data-lucide="moon" class="w-3.5 h-3.5"></i></span>
+                        <span id="theme-toggle-label" class="hidden sm:inline">Dark</span>
+                    </button>
+                </div>
+            </header>
+
+            <!-- SCROLLABLE MAIN WORKSPACE -->
+            <main class="flex-1 min-h-0 overflow-y-auto bg-background p-4 sm:p-5 space-y-5">
+
+                <!-- ==================== VIEW 1: DASHBOARD ==================== -->
+                <section id="view-dashboard" class="workspace-view max-w-7xl mx-auto space-y-5">
+                    <!-- Overview Banner + SVG Activity Wave (inspired by iris-demo.webp) -->
+                    <div class="iris-panel overflow-hidden">
+                        <div class="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-2">
+                            <div>
+                                <div class="flex items-center gap-2">
+                                    <h2 class="text-base font-bold text-foreground">Trung Tâm Điều Hành An Ninh Mạng (SOC Operations)</h2>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-blue-500/15 text-blue-600 border border-blue-500/25 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-400/30">MITRE ATT&amp;CK MAPPED</span>
+                                </div>
+                                <p class="text-xs text-muted-foreground mt-0.5">pfSense Firewall REST API v2 + Wazuh SIEM + Threat Intel (VirusTotal, AbuseIPDB, MISP Vault) + Qwen LLM GPU Core</p>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button onclick="switchView('cases')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition">
+                                    <i data-lucide="folder-open" class="h-3.5 w-3.5"></i>
+                                    <span>Mở Cases</span>
+                                </button>
+                                <button onclick="switchView('rooms')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-xs font-semibold transition">
+                                    <i data-lucide="siren" class="h-3.5 w-3.5"></i>
+                                    <span>Vào Contingency Room</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div id="dashboard-wave-wrap" class="px-2 pt-1 pb-0">
+                            <svg id="dashboard-wave-svg" viewBox="0 0 1000 72" preserveAspectRatio="none" class="w-full h-16 block">
+                                <defs>
+                                    <linearGradient id="irisWaveGrad" x1="0" y1="0" x2="0" y2="1">
+                                        <stop offset="0%" stop-color="hsl(var(--primary))" stop-opacity="0.45" />
+                                        <stop offset="100%" stop-color="hsl(var(--primary))" stop-opacity="0.03" />
+                                    </linearGradient>
+                                </defs>
+                                <path id="dashboard-wave-area" d="M 0 68 L 0 42 C 120 55, 220 28, 340 48 C 460 66, 560 18, 690 42 C 820 62, 910 34, 1000 46 L 1000 68 Z" fill="url(#irisWaveGrad)" />
+                                <path id="dashboard-wave-line" d="M 0 42 C 120 55, 220 28, 340 48 C 460 66, 560 18, 690 42 C 820 62, 910 34, 1000 46" fill="none" stroke="hsl(var(--primary))" stroke-width="2" opacity="0.85" />
+                            </svg>
+                        </div>
+                    </div>
+
+                    <!-- 4 Core KPI Tiles -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                        <div class="iris-panel p-4 flex flex-col justify-between">
+                            <div class="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                <span>Tổng Cảnh Báo SIEM</span>
+                                <span class="h-7 w-7 rounded-lg bg-blue-500/10 text-blue-600 dark:bg-cyan-500/15 dark:text-cyan-300 flex items-center justify-center"><i data-lucide="radio" class="h-4 w-4"></i></span>
+                            </div>
+                            <div id="st-total" class="text-3xl font-bold font-mono text-foreground dark:text-cyan-300 mt-2">0</div>
+                            <div class="text-[11px] text-muted-foreground mt-1">Đã đọc &amp; phân loại tự động</div>
+                        </div>
+
+                        <div class="iris-panel p-4 flex flex-col justify-between">
+                            <div class="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                <span>Tấn Công (True Positive)</span>
+                                <span class="h-7 w-7 rounded-lg bg-rose-500/10 text-rose-600 dark:bg-red-600/30 dark:text-[#ff4d57] flex items-center justify-center"><i data-lucide="flame" class="h-4 w-4"></i></span>
+                            </div>
+                            <div id="st-tp" class="text-3xl font-bold font-mono text-rose-600 dark:text-[#ff4d57] mt-2">0</div>
+                            <div class="text-[11px] text-muted-foreground mt-1">Sự cố xác thực cần ứng phó</div>
+                        </div>
+
+                        <div class="iris-panel p-4 flex flex-col justify-between">
+                            <div class="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                <span>Cảnh Báo Giả (Filtered)</span>
+                                <span class="h-7 w-7 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center"><i data-lucide="check-circle-2" class="h-4 w-4"></i></span>
+                            </div>
+                            <div id="st-fp" class="text-3xl font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-2">0</div>
+                            <div class="text-[11px] text-muted-foreground mt-1">Nhiễu vô hại đã được loại trừ</div>
+                        </div>
+
+                        <div class="iris-panel p-4 flex flex-col justify-between">
+                            <div class="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                <span>Ngăn Chặn (pfSense &amp; AR)</span>
+                                <span class="h-7 w-7 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center"><i data-lucide="shield" class="h-4 w-4"></i></span>
+                            </div>
+                            <div id="st-blocked" class="text-xs font-mono text-amber-600 dark:text-amber-300 mt-2 break-all max-h-14 overflow-y-auto">Chưa có</div>
+                            <div class="text-[11px] text-muted-foreground mt-1">IP blocked / Endpoint isolated</div>
+                        </div>
+                    </div>
+
+                    <!-- Active Topology Strip -->
+                    <div class="iris-panel p-4">
+                        <div class="flex items-center justify-between mb-3">
+                            <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Sơ Đồ Phân Vùng Mạng &amp; Lớp Threat Intelligence (Active Topology)</h3>
+                            <span class="text-[11px] font-mono text-muted-foreground">5-Stage Detection Mesh</span>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-center">
+                            <div class="iris-subcard p-3 border-l-4 border-l-red-500">
+                                <div class="text-xs font-bold text-rose-600 dark:text-[#ff525c] inline-flex items-center justify-center gap-1.5"><i data-lucide="globe" class="h-3.5 w-3.5"></i><span>WAN (Attacker)</span></div>
+                                <div class="text-[11px] font-mono text-muted-foreground mt-1">192.168.63.0/24</div>
+                            </div>
+                            <div class="iris-subcard p-3 border-l-4 border-l-cyan-500">
+                                <div class="text-xs font-bold text-cyan-600 dark:text-cyan-300 inline-flex items-center justify-center gap-1.5"><i data-lucide="flame" class="h-3.5 w-3.5"></i><span>pfSense Firewall</span></div>
+                                <div class="text-[11px] font-mono text-muted-foreground mt-1">192.168.171.2 (REST API v2)</div>
+                            </div>
+                            <div class="iris-subcard p-3 border-l-4 border-l-indigo-500">
+                                <div class="text-xs font-bold text-indigo-600 dark:text-indigo-300 inline-flex items-center justify-center gap-1.5"><i data-lucide="search" class="h-3.5 w-3.5"></i><span>Threat Intel Layer</span></div>
+                                <div class="text-[11px] font-mono text-muted-foreground mt-1">VT v3 + AbuseIPDB + MISP</div>
+                            </div>
+                            <div class="iris-subcard p-3 border-l-4 border-l-emerald-500">
+                                <div class="text-xs font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center justify-center gap-1.5"><i data-lucide="monitor" class="h-3.5 w-3.5"></i><span>Victim LANs</span></div>
+                                <div class="text-[11px] font-mono text-muted-foreground mt-1">.214.0/24 &amp; .45.0/24</div>
+                            </div>
+                            <div class="iris-subcard p-3 border-l-4 border-l-purple-500">
+                                <div class="text-xs font-bold text-purple-600 dark:text-purple-400 inline-flex items-center justify-center gap-1.5"><i data-lucide="brain" class="h-3.5 w-3.5"></i><span>Qwen LLM Core</span></div>
+                                <div class="text-[11px] font-mono text-muted-foreground mt-1">Host GPU (192.168.63.1)</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 2 Main Live Panes: Reasoning Stream & Verdicts -->
+                    <div id="live-ops-grid" class="grid grid-cols-1 xl:grid-cols-2 gap-5">
+                        <div class="iris-panel p-4 flex flex-col">
+                            <div class="flex items-center justify-between border-b border-border pb-2.5 mb-3">
+                                <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">Luồng Suy Luận, TI &amp; Gọi Tool pfSense (Live Stream)</h3>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">Realtime</span>
+                            </div>
+                            <div id="stream-box" class="space-y-1.5 h-[430px] overflow-y-auto font-mono text-xs iris-subcard p-3"></div>
+                        </div>
+
+                        <div class="iris-panel p-4 flex flex-col">
+                            <div class="flex items-center justify-between border-b border-border pb-2.5 mb-3">
+                                <h3 class="text-xs font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400">Bảng Phán Quyết Sự Cố &amp; MITRE ATT&amp;CK</h3>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-muted text-muted-foreground border border-border">Incident Registry</span>
+                            </div>
+                            <div id="decision-box" class="space-y-3 h-[430px] overflow-y-auto pr-1 text-xs"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ==================== VIEW 2: CONTINGENCY ROOMS (FLAT WAR ROOMS) ==================== -->
+                <section id="view-rooms" class="workspace-view hidden max-w-7xl mx-auto">
+                    <div id="contingency-room-panel" class="iris-flat-surface">
+                        <!-- Level 1: Rooms Directory -->
+                        <div id="rooms-list-view">
+                            <div class="iris-filter-strip flex flex-col gap-2.5 px-5 py-3 xl:flex-row xl:items-center xl:justify-between">
+                                <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                                    <h2 class="text-sm font-semibold tracking-tight text-foreground inline-flex items-center gap-2">
+                                        <i data-lucide="shield-alert" class="h-4 w-4 text-rose-600 dark:text-[#ff4d57]"></i>
+                                        <span>Contingency Rooms</span>
+                                    </h2>
+                                    <span id="rooms-list-summary" class="text-xs font-mono text-muted-foreground">0 active · 0 archived</span>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-2 text-xs">
+                                    <div class="inline-flex items-center rounded-lg border border-border bg-card p-0.5">
+                                        <button id="rooms-filter-ALL" type="button" onclick="setRoomsListFilterState('')" class="px-2.5 py-1 rounded-md text-xs font-medium transition">Tất cả</button>
+                                        <button id="rooms-filter-OPEN" type="button" onclick="setRoomsListFilterState('OPEN')" class="px-2.5 py-1 rounded-md text-xs font-medium transition">Đang mở</button>
+                                        <button id="rooms-filter-ARCHIVED" type="button" onclick="setRoomsListFilterState('ARCHIVED')" class="px-2.5 py-1 rounded-md text-xs font-medium transition">Đã lưu trữ</button>
+                                    </div>
+                                    <div class="relative">
+                                        <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                        <input id="rooms-list-search" oninput="onRoomsListFilterChange()" type="text" placeholder="Tìm tên Room, mã, stage..." class="iris-input pl-8 pr-2.5 py-1.5 w-48 font-mono text-xs">
+                                    </div>
+                                    <button type="button" onclick="openCreateRoomModal()" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition">
+                                        <i data-lucide="plus" class="h-3.5 w-3.5"></i>
+                                        <span>Tạo Room</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Active Rooms Tile Grid -->
+                            <div class="soc-rooms-grid-bed p-5">
+                                <div id="rooms-active-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+                            </div>
+
+                            <!-- Collapsible Archived Rooms Roster -->
+                            <div id="rooms-archived-section" class="hidden border-t border-border bg-muted/15">
+                                <button id="btn-toggle-archived-rooms" type="button" onclick="toggleArchivedRoomsSection()" class="w-full flex items-center justify-between px-5 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/30 transition">
+                                    <span id="rooms-archived-label" class="inline-flex items-center gap-1.5">
+                                        <i data-lucide="archive" class="h-3.5 w-3.5"></i>
+                                        <span>Archived Rooms (0)</span>
+                                    </span>
+                                    <i data-lucide="chevron-down" class="h-3.5 w-3.5"></i>
+                                </button>
+                                <div id="rooms-archived-grid-wrap" class="hidden border-t border-border/70 soc-rooms-grid-bed p-5">
+                                    <div id="rooms-archived-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Level 2: Single Room Workspace -->
+                        <div id="room-detail-view" class="hidden">
+                            <!-- Flat War Room Top Header -->
+                            <header class="iris-warroom-header border-b border-border px-5 py-3.5">
+                                <div class="flex flex-wrap items-center justify-between gap-3">
+                                    <div class="flex items-center gap-3 min-w-0 flex-1">
+                                        <button type="button" onclick="closeRoomDetail()" title="Quay lại danh sách Rooms" class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground transition">
+                                            <i data-lucide="arrow-left" class="h-4 w-4"></i>
+                                        </button>
+                                        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 border border-rose-500/30 dark:bg-red-600/30 dark:text-[#ff4d57] dark:border-red-500/60">
+                                            <i data-lucide="shield-alert" class="h-4 w-4"></i>
+                                        </div>
+                                        <div class="min-w-0 flex-1">
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <span id="room-id-badge" class="font-mono text-xs font-semibold text-muted-foreground">ROOM-0001</span>
+                                                <h2 id="room-header-name" class="text-sm font-bold text-foreground truncate">Contingency War Room</h2>
+                                                <button id="btn-edit-room-name" type="button" onclick="startRoomNameEdit()" title="Đổi tên phòng tác chiến" class="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground transition">
+                                                    <i data-lucide="pencil" class="h-3 w-3"></i>
+                                                </button>
+                                                <form id="room-rename-form" onsubmit="submitRoomNameEdit(event)" class="hidden flex items-center gap-1.5">
+                                                    <input id="room-rename-input" type="text" required class="iris-input px-2 py-0.5 text-xs font-semibold w-56">
+                                                    <button type="submit" class="inline-flex h-6 w-6 items-center justify-center rounded bg-emerald-600 text-white hover:bg-emerald-500" title="Lưu tên">
+                                                        <i data-lucide="check" class="h-3 w-3"></i>
+                                                    </button>
+                                                    <button type="button" onclick="cancelRoomNameEdit()" class="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card text-muted-foreground hover:text-foreground" title="Hủy">
+                                                        <i data-lucide="x" class="h-3 w-3"></i>
+                                                    </button>
+                                                </form>
+                                            </div>
+                                            <div id="room-board-subtitle" class="text-[11px] text-muted-foreground font-mono mt-0.5 truncate">
+                                                0 cases · 0 active decisions · updated --:--:--
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                                        <select id="room-stage-select" onchange="changeCurrentRoomStage(this.value)" title="Giai đoạn tác chiến" class="iris-input px-2.5 py-1.5 text-xs font-medium">
+                                            <option value="Containment">Containment</option>
+                                            <option value="Investigation">Investigation</option>
+                                            <option value="Eradication">Eradication</option>
+                                            <option value="Post-Incident">Post-Incident</option>
+                                        </select>
+                                        <select id="room-priority-select" onchange="changeCurrentRoomPriority(this.value)" title="Độ ưu tiên" class="iris-input px-2.5 py-1.5 text-xs font-mono font-semibold">
+                                            <option value="CRITICAL">CRITICAL</option>
+                                            <option value="HIGH">HIGH</option>
+                                            <option value="MEDIUM">MEDIUM</option>
+                                            <option value="LOW">LOW</option>
+                                        </select>
+                                        <button id="btn-archive-room" type="button" onclick="toggleArchiveCurrentRoom()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition">
+                                            <i data-lucide="archive" class="h-3.5 w-3.5"></i>
+                                            <span>Archive</span>
+                                        </button>
+                                        <button id="btn-delete-room" type="button" onclick="deleteCurrentRoom()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 border border-rose-500/30 dark:bg-red-600/30 dark:hover:bg-red-600/45 dark:text-red-100 dark:border-red-500/60 text-xs font-medium transition">
+                                            <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
+                                            <span>Xóa</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </header>
+
+                            <!-- 4 Underline Tabs -->
+                            <nav class="flex items-center gap-1 overflow-x-auto border-b border-border bg-card px-4" aria-label="War room sections">
+                                <button id="room-subtab-board" type="button" onclick="setRoomSubTab('board')" class="iris-underline-tab">
+                                    <i data-lucide="bar-chart-3" class="h-3.5 w-3.5"></i>
+                                    <span>Board</span>
+                                </button>
+                                <button id="room-subtab-stream" type="button" onclick="setRoomSubTab('stream')" class="iris-underline-tab">
+                                    <i data-lucide="message-square" class="h-3.5 w-3.5"></i>
+                                    <span>Stream</span>
+                                    <span id="room-tab-stream-badge" class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">0</span>
+                                </button>
+                                <button id="room-subtab-decisions" type="button" onclick="setRoomSubTab('decisions')" class="iris-underline-tab">
+                                    <i data-lucide="scale" class="h-3.5 w-3.5"></i>
+                                    <span>Decisions</span>
+                                    <span id="room-tab-decisions-badge" class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">0</span>
+                                </button>
+                                <button id="room-subtab-cases" type="button" onclick="setRoomSubTab('cases')" class="iris-underline-tab">
+                                    <i data-lucide="folder-open" class="h-3.5 w-3.5"></i>
+                                    <span>Cases</span>
+                                    <span id="room-tab-cases-badge" class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">0</span>
+                                </button>
+                            </nav>
+
+                            <!-- TAB 1: BOARD OVERVIEW & SCOPE ASSETS -->
+                            <div id="room-sec-board" class="p-5 space-y-5 bg-background/40">
+                                <div id="room-board-kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
+
+                                <div class="rounded-lg border border-border bg-card overflow-hidden">
+                                    <div class="flex items-center justify-between border-b border-border px-4 py-2.5 bg-muted/20">
+                                        <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground inline-flex items-center gap-1.5">
+                                            <i data-lucide="hard-drive" class="h-3.5 w-3.5"></i>
+                                            <span>Scope &amp; Assets Status (Assets by Flag)</span>
+                                        </h3>
+                                        <span id="room-scope-assets-count" class="text-[11px] font-mono text-muted-foreground">0 assets</span>
+                                    </div>
+                                    <div class="overflow-x-auto">
+                                        <table class="iris-table">
+                                            <thead>
+                                                <tr>
+                                                    <th>Asset</th>
+                                                    <th>IP / Agent</th>
+                                                    <th>Containment / Flag</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="room-scope-assets-body"></tbody>
+                                        </table>
+                                    </div>
+                                </div>
+
+                                <div class="rounded-lg border border-border bg-card overflow-hidden">
+                                    <div class="flex items-center justify-between border-b border-border px-4 py-2.5 bg-muted/20">
+                                        <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground inline-flex items-center gap-1.5">
+                                            <i data-lucide="folder-open" class="h-3.5 w-3.5"></i>
+                                            <span>Cases đang tác chiến trong Room</span>
+                                        </h3>
+                                        <button type="button" onclick="setRoomSubTab('cases')" class="text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline">Quản lý gắn Case</button>
+                                    </div>
+                                    <div id="room-board-quick-cases" class="divide-y divide-border/70"></div>
+                                </div>
+                            </div>
+
+                            <!-- TAB 2: STREAM (DECISION-CENTRIC SPLIT WORKSPACE) -->
+                            <div id="room-sec-stream" class="hidden flex flex-col xl:flex-row xl:h-[640px] xl:max-h-[640px] overflow-hidden">
+                                <!-- Left Column: AI Chat Stream -->
+                                <div class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-background/30">
+                                    <!-- Compact 1-Row Filter & Action Bar -->
+                                    <div class="iris-filter-strip shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <button id="lane-btn-COMMANDER" type="button" onclick="toggleRoomStreamLane('COMMANDER')" class="iris-lane-chip active">Commander</button>
+                                            <button id="lane-btn-AI_AGENT" type="button" onclick="toggleRoomStreamLane('AI_AGENT')" class="iris-lane-chip active">Qwen AI</button>
+                                            <button id="lane-btn-SYSTEM" type="button" onclick="toggleRoomStreamLane('SYSTEM')" class="iris-lane-chip active">System</button>
+                                        </div>
+
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <div class="relative">
+                                                <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                                <input id="room-stream-search" oninput="onRoomStreamSearch()" type="text" placeholder="Lọc stream, DEC-xxxx..." class="iris-input pl-8 pr-2.5 py-1 w-44 text-xs">
+                                            </div>
+                                            <button id="btn-ask-ai-room" type="button" onclick="askAiInRoom()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-wait">
+                                                <i data-lucide="bot" class="h-3.5 w-3.5"></i>
+                                                <span>AI Tóm Tắt</span>
+                                            </button>
+                                            <button id="btn-toggle-stream-dec-panel" type="button" onclick="toggleStreamDecisionPanel()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition" title="Ẩn / Hiện bảng Decisions">
+                                                <i data-lucide="panel-right-close" class="h-3.5 w-3.5"></i>
+                                                <span>Decisions</span>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <!-- Stream Messages -->
+                                    <div id="room-chat-messages" class="h-[460px] max-h-[460px] xl:h-auto xl:max-h-none xl:flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-2.5 text-xs"></div>
+
+                                    <!-- Static Bottom Composer Box -->
+                                    <form onsubmit="submitRoomMessage(event)" class="shrink-0 border-t border-border bg-card p-3 space-y-2">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <select id="room-chat-case" class="iris-input px-2 py-1.5 text-[11px] font-mono max-w-[145px]">
+                                                <option value="">Chung Room</option>
+                                            </select>
+                                            <input id="room-chat-input" type="text" required placeholder="Hỏi Qwen AI tác chiến hoặc ra lệnh điều tra / block / revert..." class="iris-input flex-1 min-w-[180px] px-3 py-1.5 text-xs">
+                                            <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition shrink-0">
+                                                Send
+                                            </button>
+                                        </div>
+                                        <div class="flex flex-wrap items-center justify-between gap-2 px-0.5 text-[11px] text-muted-foreground">
+                                            <label class="inline-flex items-center gap-1.5 text-foreground cursor-pointer select-none">
+                                                <input id="room-chat-ask-ai" type="checkbox" checked class="rounded border-input text-indigo-600 focus:ring-indigo-500">
+                                                <span class="inline-flex items-center gap-1"><i data-lucide="bot" class="h-3.5 w-3.5 text-indigo-500"></i><span>Chat với Qwen AI (GPU)</span></span>
+                                            </label>
+                                            <span class="font-mono text-[10px]">Enter to send · qwen3.5:4b</span>
+                                        </div>
+                                    </form>
+                                </div>
+
+                                <!-- Right Column: Decision-Centric Live Panel (Compact List or Inline Detail) -->
+                                <aside id="stream-decision-pane" class="w-full xl:w-[420px] shrink-0 min-h-0 overflow-hidden border-t xl:border-t-0 xl:border-l border-border flex flex-col bg-card">
+                                    <div id="stream-decision-pane-body" class="flex-1 flex flex-col min-h-0"></div>
+                                </aside>
+                            </div>
+
+                            <!-- TAB 3: DECISIONS (MASTER-DETAIL 2-COLUMN WORKSPACE) -->
+                            <div id="room-sec-decisions" class="hidden flex flex-col lg:flex-row lg:h-[620px] lg:max-h-[620px] overflow-hidden">
+                                <!-- Left Master Column -->
+                                <div class="w-full lg:w-[370px] shrink-0 min-h-0 overflow-hidden border-b lg:border-b-0 lg:border-r border-border flex flex-col bg-card">
+                                    <div class="shrink-0 p-4 border-b border-border space-y-3">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <div>
+                                                <h3 class="text-sm font-semibold text-foreground">Decisions</h3>
+                                                <div id="room-decisions-summary" class="text-[11px] font-mono text-muted-foreground">0 Active · 0 Reverted</div>
+                                            </div>
+                                            <div class="flex items-center gap-1.5">
+                                                <button type="button" onclick="setRoomSubTab('stream')" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition" title="Quay về Chat Stream">
+                                                    <i data-lucide="message-square" class="h-3.5 w-3.5"></i>
+                                                    <span>Về Chat</span>
+                                                </button>
+                                                <button type="button" onclick="openCreateDecisionModal()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition">
+                                                    <i data-lucide="plus" class="h-3.5 w-3.5"></i>
+                                                    <span>Tạo Decision</span>
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        <!-- Status Filter Chips -->
+                                        <div id="room-dec-filter-chips" class="flex flex-wrap items-center gap-1.5"></div>
+
+                                        <!-- Search + Case Filter -->
+                                        <div class="flex items-center gap-2">
+                                            <div class="relative flex-1 min-w-0">
+                                                <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                                <input id="room-dec-search" oninput="onDecisionFilterChange()" type="text" placeholder="Tìm DEC-xxxx, IP, file..." class="iris-input w-full pl-8 pr-2.5 py-1.5 text-xs font-mono">
+                                            </div>
+                                            <select id="room-dec-case-filter" onchange="onDecisionFilterChange()" class="iris-input px-2 py-1.5 text-xs font-mono max-w-[125px]">
+                                                <option value="">All cases</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <!-- Scrollable Master Decision List -->
+                                    <div id="room-decisions-master-list" class="h-[420px] max-h-[420px] lg:h-auto lg:max-h-none lg:flex-1 min-h-0 overflow-y-auto divide-y divide-border/70"></div>
+                                </div>
+
+                                <!-- Right Detail Canvas -->
+                                <div id="room-decision-detail-canvas" class="flex-1 min-w-0 bg-background/40 p-5 overflow-y-auto max-h-[620px]"></div>
+                            </div>
+
+                            <!-- TAB 4: CASES ATTACH / DETACH -->
+                            <div id="room-sec-cases" class="hidden p-5 grid grid-cols-12 gap-4 bg-background/40">
+                                <div class="col-span-12 lg:col-span-4 rounded-lg border border-border bg-card p-3.5 space-y-3">
+                                    <div class="flex justify-between items-center">
+                                        <span class="text-xs font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-300 inline-flex items-center gap-1.5">
+                                            <i data-lucide="inbox" class="h-3.5 w-3.5"></i>
+                                            <span>Case khả dụng</span>
+                                        </span>
+                                        <span id="room-available-count" class="text-[11px] font-mono text-muted-foreground">0 khả dụng</span>
+                                    </div>
+                                    <div class="relative">
+                                        <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                        <input id="room-cases-avail-search" oninput="onRoomAvailableCasesSearch()" type="text" placeholder="Lọc Case để kéo vào..." class="iris-input w-full pl-8 pr-2.5 py-1.5 text-xs font-mono">
+                                    </div>
+                                    <div id="room-available-cases" class="space-y-2 max-h-[430px] overflow-y-auto pr-1 text-xs"></div>
+                                </div>
+
+                                <div id="room-cases-dropzone"
+                                     ondragover="onRoomDragOver(event)"
+                                     ondragleave="onRoomDragLeave(event)"
+                                     ondrop="onDropCaseToRoom(event)"
+                                     class="col-span-12 lg:col-span-8 rounded-lg border-2 border-dashed border-border bg-card p-4 space-y-3 transition-colors">
+                                    <div class="flex justify-between items-center">
+                                        <span class="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-300 inline-flex items-center gap-1.5">
+                                            <i data-lucide="folder-open" class="h-3.5 w-3.5"></i>
+                                            <span>Cases đang tác chiến trong Room (Thả Case vào đây)</span>
+                                        </span>
+                                        <span id="room-cases-count" class="text-[11px] font-mono text-muted-foreground">0 Cases</span>
+                                    </div>
+                                    <div id="room-board-cases-list" class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[470px] overflow-y-auto pr-1"></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ==================== VIEW 3: CASES MANAGEMENT (FLAT IRIS CANVAS) ==================== -->
+                <section id="view-cases" class="workspace-view hidden max-w-7xl mx-auto">
+                    <div id="case-panel" class="iris-flat-surface">
+                        <!-- Cases List View -->
+                        <div id="cases-list-view">
+                            <div class="iris-filter-strip flex flex-col gap-2.5 px-5 py-3 xl:flex-row xl:items-center xl:justify-between">
+                                <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                                    <h2 class="text-sm font-semibold tracking-tight text-foreground inline-flex items-center gap-2">
+                                        <i data-lucide="layers" class="h-4 w-4 text-cyan-600 dark:text-cyan-400"></i>
+                                        <span>Cases</span>
+                                    </h2>
+                                    <span id="case-summary-count" class="text-xs font-mono text-muted-foreground">0 total · 0 đang mở</span>
+                                    <button id="btn-toggle-parent-incidents" type="button" onclick="toggleParentIncidentsBar()" class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition">
+                                        <i data-lucide="link-2" class="h-3 w-3"></i>
+                                        <span id="btn-parent-incidents-label">Kill-Chain Incidents</span>
+                                    </button>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-2 text-xs">
+                                    <select id="case-filter-status" onchange="onCaseFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả trạng thái</option>
+                                        <option value="OPEN">OPEN</option>
+                                        <option value="CLOSED">CLOSED</option>
+                                    </select>
+                                    <select id="case-filter-severity" onchange="onCaseFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả mức độ</option>
+                                        <option value="CRITICAL">CRITICAL</option>
+                                        <option value="HIGH">HIGH</option>
+                                        <option value="MEDIUM">MEDIUM</option>
+                                        <option value="LOW">LOW</option>
+                                    </select>
+                                    <select id="case-filter-domain" onchange="onCaseFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả miền</option>
+                                        <option value="NETWORK">NETWORK</option>
+                                        <option value="ENDPOINT">ENDPOINT</option>
+                                    </select>
+                                    <div class="relative">
+                                        <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                        <input id="case-search" oninput="onCaseFilterChange()" type="text" placeholder="Tìm mã Case, IP, Agent..." class="iris-input pl-8 pr-2.5 py-1.5 w-48 font-mono text-xs">
+                                    </div>
+                                    <select id="case-page-size" onchange="onCasePageSizeChange(this.value)" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="15">15 / trang</option>
+                                        <option value="25" selected>25 / trang</option>
+                                        <option value="50">50 / trang</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- Collapsible Parent Incidents (Kill-Chain Correlation) -->
+                            <div id="parent-incidents-section" class="hidden border-b border-border bg-rose-500/5 px-5 py-3 space-y-2">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-[11px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 inline-flex items-center gap-1.5">
+                                        <i data-lucide="link-2" class="h-3.5 w-3.5"></i>
+                                        <span>Chuỗi Tấn Công Đa Miền (Parent Incidents)</span>
+                                    </span>
+                                    <button type="button" onclick="toggleParentIncidentsBar()" class="text-[11px] text-muted-foreground hover:text-foreground">Thu gọn</button>
+                                </div>
+                                <div id="parent-incidents-list" class="space-y-2"></div>
+                            </div>
+
+                            <!-- Cases Flat Table -->
+                            <div id="cases-table-wrap" class="overflow-x-auto max-h-[68vh]">
+                                <table class="iris-table">
+                                    <thead class="sticky top-0 z-10">
+                                        <tr>
+                                            <th>Case</th>
+                                            <th>Severity</th>
+                                            <th>Status</th>
+                                            <th>Verdict</th>
+                                            <th>Alerts</th>
+                                            <th>Target / Scope</th>
+                                            <th>Updated</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="cases-table-body"></tbody>
+                                </table>
+                            </div>
+
+                            <div id="cases-pagination" class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-2.5 text-xs text-muted-foreground bg-muted/15"></div>
+                        </div>
+
+                        <!-- Case Detail View (Drill-down Workspace with Underline Tabs) -->
+                        <div id="case-detail-view" class="hidden"></div>
+                    </div>
+                </section>
+
+                <!-- ==================== VIEW 3B: ALERTS TRIAGE WORKSPACE (SPLIT-PANE + TABLE MODE) ==================== -->
+                <section id="view-alerts" class="workspace-view hidden max-w-[1600px] mx-auto">
+                    <div id="alert-panel" class="iris-flat-surface flex flex-col">
+                        <!-- 1. Top Command Bar -->
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-border bg-card">
+                            <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                                <h2 id="alert-total-heading" class="text-sm font-bold tracking-tight text-foreground font-mono">0 Alerts</h2>
+                                <span id="alert-summary-count" class="text-[11px] font-mono text-muted-foreground">0 mới</span>
+                                <button id="btn-alert-filter-toggle" type="button" onclick="toggleAlertFilterPanel()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition">
+                                    <i data-lucide="sliders-horizontal" class="h-3.5 w-3.5 text-muted-foreground"></i>
+                                    <span>Filter</span>
+                                    <span id="alert-filter-active-badge" class="hidden px-1.5 py-0.2 rounded-full bg-blue-600 dark:bg-cyan-600 text-white text-[10px] font-mono font-semibold">0</span>
+                                </button>
+                            </div>
+
+                            <div class="flex items-center gap-2">
+                                <button id="btn-alert-refresh" type="button" onclick="refreshAlertsNow()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition" title="Làm mới dữ liệu Alerts">
+                                    <i data-lucide="refresh-cw" class="h-3.5 w-3.5 text-muted-foreground"></i>
+                                    <span>Refresh</span>
+                                </button>
+
+                                <div class="inline-flex items-center rounded-lg border border-border bg-muted/30 p-0.5">
+                                    <button id="btn-alert-mode-table" type="button" onclick="setAlertViewMode('table')" title="Chế độ Bảng toàn màn hình" class="inline-flex items-center justify-center h-7 w-7 rounded-md text-muted-foreground hover:text-foreground transition">
+                                        <i data-lucide="list" class="h-3.5 w-3.5"></i>
+                                    </button>
+                                    <button id="btn-alert-mode-split" type="button" onclick="setAlertViewMode('split')" title="Chế độ Split Master-Detail" class="inline-flex items-center justify-center h-7 w-7 rounded-md transition">
+                                        <i data-lucide="columns-2" class="h-3.5 w-3.5"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 2. Full-Width Search Strip -->
+                        <div class="px-4 py-2 border-b border-border bg-card/80">
+                            <div class="relative flex items-center">
+                                <i data-lucide="search" class="pointer-events-none absolute left-3 h-3.5 w-3.5 text-muted-foreground"></i>
+                                <input id="alert-search" oninput="onAlertFilterChange()" type="text" placeholder="Tìm nhanh alert theo ID, tiêu đề, IP, Rule ID, hash, file path, Case ID, tag..." class="iris-input w-full pl-9 pr-16 py-1.5 font-mono text-xs">
+                                <div class="absolute right-2 flex items-center gap-1.5">
+                                    <button id="btn-alert-search-clear" type="button" onclick="clearAlertSearch()" title="Xóa tìm kiếm" class="hidden inline-flex items-center justify-center h-5 w-5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition">
+                                        <i data-lucide="x" class="h-3 w-3"></i>
+                                    </button>
+                                    <kbd class="iris-kbd">/</kbd>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 3. Collapsible Advanced Filter Bar -->
+                        <div id="alert-advanced-filters" class="hidden border-b border-border bg-muted/20 px-4 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+                            <select id="alert-filter-status" onchange="onAlertFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                <option value="">Tất cả triage</option>
+                                <option value="NEW">New</option>
+                                <option value="INVESTIGATING">Investigating</option>
+                                <option value="CONFIRMED_TP">Confirmed TP</option>
+                                <option value="FALSE_POSITIVE">False Positive</option>
+                                <option value="CLOSED">Closed</option>
+                            </select>
+                            <select id="alert-filter-level" onchange="onAlertFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                <option value="">Tất cả level</option>
+                                <option value="12">Critical (Lv.&gt;=12)</option>
+                                <option value="10">High+ (Lv.&gt;=10)</option>
+                                <option value="7">Medium+ (Lv.&gt;=7)</option>
+                            </select>
+                            <select id="alert-filter-domain" onchange="onAlertFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
+                                <option value="">Tất cả miền</option>
+                                <option value="NETWORK">NETWORK</option>
+                                <option value="ENDPOINT">ENDPOINT</option>
+                            </select>
+                            <select id="alert-page-size" onchange="onAlertPageSizeChange(this.value)" class="iris-input px-2.5 py-1.5 text-xs">
+                                <option value="15">15 / trang</option>
+                                <option value="25" selected>25 / trang</option>
+                                <option value="50">50 / trang</option>
+                            </select>
+                            <button type="button" onclick="resetAlertFilters()" class="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-xs text-muted-foreground hover:text-foreground transition">
+                                <i data-lucide="x" class="h-3 w-3"></i>
+                                <span>Đặt lại bộ lọc</span>
+                            </button>
+                        </div>
+
+                        <!-- 4. Split Master-Detail Workspace (Default) -->
+                        <div id="alerts-split-view" class="flex-1 min-h-0 flex flex-col lg:flex-row">
+                            <!-- Left Queue Column -->
+                            <div class="w-full lg:w-[355px] xl:w-[390px] shrink-0 border-b lg:border-b-0 lg:border-r border-border flex flex-col bg-card min-h-0">
+                                <!-- Quick Queue Tabs -->
+                                <div id="alerts-quick-tabs" class="flex flex-wrap items-center gap-1 border-b border-border px-2.5 py-1.5 bg-card shrink-0"></div>
+
+                                <!-- Queue Column Header + Sort -->
+                                <div class="flex items-center justify-between px-3.5 py-1.5 border-b border-border bg-muted/20 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                                    <span>SEVERITY · ALERT · CASE</span>
+                                    <button id="btn-alert-sort" type="button" onclick="cycleAlertSort()" class="inline-flex items-center gap-1 font-mono hover:text-foreground transition" title="Đổi thứ tự sắp xếp">
+                                        <span>EVENT TIME ▼</span>
+                                    </button>
+                                </div>
+
+                                <!-- Scrollable Queue List -->
+                                <div id="alerts-queue-list" class="flex-1 min-h-0 max-h-[420px] lg:max-h-none overflow-y-auto divide-y divide-border/70"></div>
+
+                                <!-- Fixed Queue Footer -->
+                                <div class="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-border bg-muted/15 text-[11px] text-muted-foreground shrink-0">
+                                    <span class="hidden sm:inline-flex items-center gap-1.5 font-mono text-[10px]">
+                                        <kbd class="iris-kbd">j</kbd><kbd class="iris-kbd">k</kbd><span>duyệt</span>
+                                        <kbd class="iris-kbd">/</kbd><span>tìm</span>
+                                    </span>
+                                    <div id="alerts-queue-pagination" class="flex items-center gap-1.5 ml-auto"></div>
+                                </div>
+                            </div>
+
+                            <!-- Center + Right Split Detail Workspace -->
+                            <div id="alert-split-detail-pane" class="flex-1 min-w-0 flex flex-col min-h-0 bg-background/30"></div>
+                        </div>
+
+                        <!-- 5. Full-Width Table Mode -->
+                        <div id="alerts-table-view" class="hidden">
+                            <div id="alerts-table-wrap" class="overflow-x-auto max-h-[68vh]">
+                                <table class="iris-table">
+                                    <thead class="sticky top-0 z-10">
+                                        <tr>
+                                            <th>Alert</th>
+                                            <th>Level</th>
+                                            <th>Source</th>
+                                            <th>Triage</th>
+                                            <th>Linked Case</th>
+                                            <th>Target / Artifact</th>
+                                            <th>Event Time</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="alerts-table-body"></tbody>
+                                </table>
+                            </div>
+
+                            <div id="alerts-pagination" class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-2.5 text-xs text-muted-foreground bg-muted/15"></div>
+                        </div>
+
+                        <!-- 6. Standalone Full-Width Detail Container (Used in Table Mode) -->
+                        <div id="alert-detail-view" class="hidden flex-col min-h-[620px]"></div>
+                    </div>
+                </section>
+
+                <!-- ==================== VIEW 4: ASSET MANAGER ==================== -->
+                <section id="view-assets" class="workspace-view hidden max-w-7xl mx-auto">
+                    <div id="asset-panel" class="iris-panel p-5 space-y-4">
+                        <div class="flex flex-wrap justify-between items-center border-b border-border pb-3 gap-3">
+                            <div class="flex items-center gap-2.5">
+                                <span class="text-emerald-600 dark:text-emerald-400 font-bold text-sm inline-flex items-center gap-2"><i data-lucide="monitor" class="h-4 w-4"></i><span>QUẢN LÝ TÀI SẢN THIẾT BỊ VẬT LÝ &amp; MÁY CHỦ (ASSET MANAGER)</span></span>
+                                <span id="asset-summary-count" class="text-xs font-mono text-muted-foreground">(0 Thiết bị)</span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 text-xs">
+                                <div class="relative">
+                                    <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                    <input id="asset-search" oninput="renderAssetsFromCache(true)" type="text" placeholder="Tìm tên, IP, nhãn, chủ sở hữu..." class="iris-input pl-8 pr-2.5 py-1.5 font-mono w-56">
+                                </div>
+                                <select id="asset-filter-label" onchange="renderAssetsFromCache(true)" class="iris-input px-2.5 py-1.5">
+                                    <option value="">Tất cả nhãn (ALL)</option>
+                                    <option value="linux">linux</option>
+                                    <option value="windows">windows</option>
+                                    <option value="server">server</option>
+                                    <option value="máy trạm">máy trạm</option>
+                                    <option value="firewall">firewall</option>
+                                    <option value="router">router</option>
+                                    <option value="siem">siem</option>
+                                    <option value="endpoint">endpoint</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- Add / Edit Asset Form -->
+                        <form id="form-add-asset" onsubmit="saveAssetForm(event)" class="grid grid-cols-12 gap-2.5 text-xs iris-subcard p-3.5">
+                            <input type="hidden" id="asset-edit-id" value="">
+                            <div class="col-span-12 md:col-span-3">
+                                <label class="block text-muted-foreground mb-1">Tên thiết bị *</label>
+                                <input id="asset-name" required type="text" placeholder="VD: Web App Server 01..." class="iris-input w-full px-2.5 py-1.5">
+                            </div>
+                            <div class="col-span-6 md:col-span-2">
+                                <label class="block text-muted-foreground mb-1">Địa chỉ IP chính</label>
+                                <input id="asset-ip" type="text" placeholder="192.168.214.10" class="iris-input w-full px-2.5 py-1.5 font-mono">
+                            </div>
+                            <div class="col-span-6 md:col-span-1">
+                                <label class="block text-muted-foreground mb-1">Agent ID</label>
+                                <input id="asset-agent-id" type="text" placeholder="002" class="iris-input w-full px-2.5 py-1.5 font-mono">
+                            </div>
+                            <div class="col-span-12 md:col-span-3">
+                                <label class="block text-muted-foreground mb-1">Loại theo nhãn (cách nhau dấu phẩy)</label>
+                                <input id="asset-labels" type="text" placeholder="linux, server, máy trạm, firewall..." class="iris-input w-full px-2.5 py-1.5">
+                            </div>
+                            <div class="col-span-8 md:col-span-2">
+                                <label class="block text-muted-foreground mb-1">Chủ sở hữu</label>
+                                <input id="asset-owner" type="text" placeholder="SOC Admin / IT Ops..." class="iris-input w-full px-2.5 py-1.5">
+                            </div>
+                            <div class="col-span-4 md:col-span-1 flex items-end gap-1">
+                                <button id="btn-asset-submit" type="submit" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-1.5 rounded-lg transition">
+                                    + Lưu
+                                </button>
+                                <button id="btn-asset-cancel-edit" type="button" onclick="resetAssetForm()" class="hidden inline-flex items-center justify-center px-2 py-1.5 bg-muted hover:bg-muted/80 text-foreground rounded-lg transition" title="Hủy sửa" aria-label="Hủy sửa">
+                                    <i data-lucide="x" class="h-3.5 w-3.5"></i>
+                                </button>
+                            </div>
+                        </form>
+
+                        <!-- Assets Table -->
+                        <div class="max-h-[540px] overflow-auto border border-border rounded-xl">
+                            <table class="w-full text-left text-xs">
+                                <thead class="bg-muted/70 text-muted-foreground sticky top-0 border-b border-border">
+                                    <tr>
+                                        <th class="p-3 font-semibold">Mã &amp; Tên Thiết Bị</th>
+                                        <th class="p-3 font-semibold">IP / Wazuh Agent</th>
+                                        <th class="p-3 font-semibold">Loại Theo Nhãn</th>
+                                        <th class="p-3 font-semibold">Chủ Sở Hữu</th>
+                                        <th class="p-3 font-semibold">Số Case Trên Thiết Bị</th>
+                                        <th class="p-3 text-right font-semibold">Thao Tác</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="asset-table-body" class="divide-y divide-border"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ==================== VIEW 5: MISP IOC VAULT ==================== -->
+                <section id="view-misp" class="workspace-view hidden max-w-7xl mx-auto">
+                    <div id="misp-panel" class="iris-panel p-5 space-y-4">
+                        <div class="flex flex-wrap justify-between items-center border-b border-border pb-3 gap-3">
+                            <div class="flex items-center gap-2.5">
+                                <span class="text-purple-600 dark:text-purple-400 font-bold text-sm inline-flex items-center gap-2"><i data-lucide="database" class="h-4 w-4"></i><span>KHO DỮ LIỆU MISP IOC CỤC BỘ (THREAT INTELLIGENCE REPOSITORY)</span></span>
+                                <span id="misp-count" class="text-xs font-mono text-muted-foreground">(0 IOCs)</span>
+                            </div>
+                            <button id="btn-sync-osint" onclick="syncMispFeeds()" class="bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white shadow-sm inline-flex items-center gap-1.5">
+                                <i data-lucide="refresh-cw" class="h-3.5 w-3.5"></i>
+                                <span>Cập Nhật Feed Từ OSINT</span>
+                            </button>
+                        </div>
+
+                        <!-- Add IOC Form -->
+                        <form id="form-add-ioc" onsubmit="addMispIoc(event)" class="grid grid-cols-12 gap-2.5 text-xs iris-subcard p-3.5">
+                            <div class="col-span-6 md:col-span-2">
+                                <label class="block text-muted-foreground mb-1">Loại IOC</label>
+                                <select id="ioc-type" class="iris-input w-full px-2.5 py-1.5">
+                                    <option value="ip-src">ip-src</option>
+                                    <option value="sha256">sha256</option>
+                                    <option value="md5">md5</option>
+                                    <option value="domain">domain</option>
+                                    <option value="url">url</option>
+                                    <option value="cve">cve</option>
+                                </select>
+                            </div>
+                            <div class="col-span-6 md:col-span-3">
+                                <label class="block text-muted-foreground mb-1">Giá trị Indicator</label>
+                                <input id="ioc-value" required type="text" placeholder="192.168.63.x hoặc hash..." class="iris-input w-full px-2.5 py-1.5 font-mono">
+                            </div>
+                            <div class="col-span-6 md:col-span-2">
+                                <label class="block text-muted-foreground mb-1">Mức Độ (Threat)</label>
+                                <select id="ioc-threat" class="iris-input w-full px-2.5 py-1.5">
+                                    <option value="Critical">Critical</option>
+                                    <option value="High" selected>High</option>
+                                    <option value="Medium">Medium</option>
+                                    <option value="Low">Low</option>
+                                </select>
+                            </div>
+                            <div class="col-span-6 md:col-span-4">
+                                <label class="block text-muted-foreground mb-1">Mô tả / Ngữ cảnh</label>
+                                <input id="ioc-comment" type="text" placeholder="Ghi chú về nguồn tấn công..." class="iris-input w-full px-2.5 py-1.5">
+                            </div>
+                            <div class="col-span-12 md:col-span-1 flex items-end">
+                                <button type="submit" class="w-full bg-purple-600 hover:bg-purple-500 text-white font-semibold py-1.5 rounded-lg transition">
+                                    + Thêm
+                                </button>
+                            </div>
+                        </form>
+
+                        <!-- Search bar -->
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="relative w-full sm:w-80">
+                                <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
+                                <input id="misp-search" oninput="onMispSearchInput()" type="text" placeholder="Tìm nhanh IP, Hash, Domain, CVE..." class="iris-input w-full pl-8 pr-3 py-1.5 text-xs font-mono">
+                            </div>
+                            <div id="misp-info" class="text-xs text-muted-foreground">
+                                Hiển thị tối đa 100 IOCs mới nhất
+                            </div>
+                        </div>
+
+                        <!-- IOC Table -->
+                        <div class="max-h-[520px] overflow-auto border border-border rounded-xl">
+                            <table class="w-full text-left text-xs">
+                                <thead class="bg-muted/70 text-muted-foreground sticky top-0 border-b border-border">
+                                    <tr>
+                                        <th class="p-2.5 font-semibold">ID</th>
+                                        <th class="p-2.5 font-semibold">Loại</th>
+                                        <th class="p-2.5 font-semibold">Giá Trị Indicator</th>
+                                        <th class="p-2.5 font-semibold">Mức Độ</th>
+                                        <th class="p-2.5 font-semibold">Nguồn (Source)</th>
+                                        <th class="p-2.5 font-semibold">Mô Tả / Ngữ Cảnh</th>
+                                        <th class="p-2.5 font-semibold">Ngày Cập Nhật</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="misp-table-body" class="divide-y divide-border font-mono"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+            </main>
         </div>
     </div>
 
-    <script>
-        async function triggerSim() {
-            await fetch('/api/simulate', {method: 'POST'});
-        }
-        async function refresh() {
-            const res = await fetch('/api/state');
-            const data = await res.json();
-            document.getElementById('st-total').innerText = data.stats.total_alerts;
-            document.getElementById('st-tp').innerText = data.stats.true_positives;
-            document.getElementById('st-fp').innerText = data.stats.false_positives;
-            document.getElementById('st-blocked').innerText = data.stats.blocked_ips.join(', ') || 'Chưa có';
-
-            document.getElementById('stream-box').innerHTML = data.reasoning_stream.map(s =>
-                `<div class="border-b border-slate-800/80 pb-1"><span class="text-slate-500">[${s.time}]</span> <span class="font-bold text-cyan-300">[${s.type}]</span> ${s.message}</div>`
-            ).join('');
-
-            document.getElementById('decision-box').innerHTML = data.decisions.map(d =>
-                `<div class="p-3 bg-slate-800/70 rounded-lg border-l-4 ${d.verdict==='TRUE POSITIVE'?'border-rose-500':'border-emerald-500'}">
-                    <div class="flex justify-between font-bold">
-                        <span>${d.title} (SRC: ${d.src_ip})</span>
-                        <span class="${d.verdict==='TRUE POSITIVE'?'text-rose-400':'text-emerald-400'}">${d.verdict}</span>
+    <!-- Modal: Create Contingency Room -->
+    <div id="modal-create-room" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="iris-panel w-full max-w-md p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="create-room-modal-title">
+            <div class="flex items-center justify-between border-b border-border pb-3">
+                <h3 id="create-room-modal-title" class="text-sm font-bold text-foreground inline-flex items-center gap-2">
+                    <i data-lucide="shield-alert" class="h-4 w-4 text-rose-500"></i>
+                    <span>Tạo Phòng Tác Chiến Mới</span>
+                </h3>
+                <button type="button" onclick="closeCreateRoomModal()" class="text-muted-foreground hover:text-foreground p-1 rounded" aria-label="Đóng">
+                    <i data-lucide="x" class="h-4 w-4"></i>
+                </button>
+            </div>
+            <form onsubmit="submitCreateRoom(event)" class="space-y-3 text-xs">
+                <div>
+                    <label for="new-room-name" class="block font-medium text-muted-foreground mb-1">Tên phòng tác chiến *</label>
+                    <input id="new-room-name" required type="text" placeholder="VD: Chiến dịch xử lý RCE Web Server..." class="iris-input w-full px-3 py-2 text-xs">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="new-room-stage" class="block font-medium text-muted-foreground mb-1">Giai đoạn (Stage)</label>
+                        <select id="new-room-stage" class="iris-input w-full px-2.5 py-2 text-xs">
+                            <option value="Containment">Containment</option>
+                            <option value="Investigation">Investigation</option>
+                            <option value="Eradication">Eradication</option>
+                            <option value="Post-Incident">Post-Incident</option>
+                        </select>
                     </div>
-                    <div class="text-slate-300 mt-1 whitespace-pre-line">${d.summary}</div>
-                </div>`
-            ).join('');
-        }
-        setInterval(refresh, 1500);
-        refresh();
-    </script>
+                    <div>
+                        <label for="new-room-priority" class="block font-medium text-muted-foreground mb-1">Độ ưu tiên</label>
+                        <select id="new-room-priority" class="iris-input w-full px-2.5 py-2 text-xs font-mono">
+                            <option value="CRITICAL">CRITICAL</option>
+                            <option value="HIGH" selected>HIGH</option>
+                            <option value="MEDIUM">MEDIUM</option>
+                            <option value="LOW">LOW</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-border">
+                    <button type="button" onclick="closeCreateRoomModal()" class="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium transition">Hủy bỏ</button>
+                    <button type="submit" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition">
+                        <i data-lucide="plus" class="h-3.5 w-3.5"></i>
+                        <span>Tạo phòng tác chiến</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal: Escalate Case to Contingency Room -->
+    <div id="modal-escalate-case-room" onclick="if (event.target === this) closeEscalateCaseModal()" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="iris-panel w-full max-w-lg p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="escalate-room-modal-title">
+            <div class="flex items-center justify-between border-b border-border pb-3">
+                <h3 id="escalate-room-modal-title" class="text-sm font-bold text-foreground inline-flex items-center gap-2">
+                    <i data-lucide="siren" class="h-4 w-4 text-rose-500 dark:text-[#ff4d57]"></i>
+                    <span>Đưa Case vào Phòng Tác Chiến</span>
+                </h3>
+                <button type="button" onclick="closeEscalateCaseModal()" class="text-muted-foreground hover:text-foreground p-1 rounded" aria-label="Đóng">
+                    <i data-lucide="x" class="h-4 w-4"></i>
+                </button>
+            </div>
+            <div id="escalate-case-context" class="iris-subcard px-3 py-2.5 text-xs"></div>
+            <div class="grid grid-cols-2 gap-1 rounded-lg bg-muted/70 p-1 border border-border/60">
+                <button id="escalate-mode-existing-btn" type="button" onclick="setEscalateRoomMode('existing')" class="inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition bg-card text-foreground shadow-sm font-semibold border border-border/80">
+                    <i data-lucide="folder-open" class="h-3.5 w-3.5"></i>
+                    <span>Chọn Room đang mở</span>
+                    <span id="escalate-existing-count" class="rounded-full bg-background/80 px-1.5 py-0.5 text-[10px] font-mono">0</span>
+                </button>
+                <button id="escalate-mode-new-btn" type="button" onclick="setEscalateRoomMode('new')" class="inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition text-muted-foreground hover:text-foreground border border-transparent">
+                    <i data-lucide="plus-circle" class="h-3.5 w-3.5"></i>
+                    <span>Tạo Room mới</span>
+                </button>
+            </div>
+            <form id="escalate-case-room-form" onsubmit="submitEscalateCaseToRoom(event)" class="space-y-3 text-xs">
+                <input type="hidden" id="escalate-case-id" value="">
+                <div id="escalate-pane-existing" class="space-y-2.5">
+                    <input id="escalate-room-search" type="text" oninput="renderEscalateRoomList()" placeholder="Lọc theo mã ROOM, tên phòng hoặc giai đoạn..." class="iris-input w-full px-3 py-1.5 text-xs">
+                    <div id="escalate-room-list" class="max-h-60 overflow-y-auto space-y-1.5 pr-0.5"></div>
+                </div>
+                <div id="escalate-pane-new" class="hidden space-y-3">
+                    <div>
+                        <label for="escalate-new-room-name" class="block font-medium text-muted-foreground mb-1">Tên phòng tác chiến mới *</label>
+                        <input id="escalate-new-room-name" type="text" placeholder="VD: Chiến dịch xử lý RCE Web Server..." class="iris-input w-full px-3 py-2 text-xs">
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label for="escalate-new-room-stage" class="block font-medium text-muted-foreground mb-1">Giai đoạn (Stage)</label>
+                            <select id="escalate-new-room-stage" class="iris-input w-full px-2.5 py-2 text-xs">
+                                <option value="Containment">Containment</option>
+                                <option value="Investigation">Investigation</option>
+                                <option value="Eradication">Eradication</option>
+                                <option value="Post-Incident">Post-Incident</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="escalate-new-room-priority" class="block font-medium text-muted-foreground mb-1">Độ ưu tiên</label>
+                            <select id="escalate-new-room-priority" class="iris-input w-full px-2.5 py-2 text-xs font-mono">
+                                <option value="CRITICAL">CRITICAL</option>
+                                <option value="HIGH" selected>HIGH</option>
+                                <option value="MEDIUM">MEDIUM</option>
+                                <option value="LOW">LOW</option>
+                            </select>
+                        </div>
+                    </div>
+                    <p class="text-[11px] text-muted-foreground">Phòng mới sẽ tự động gắn Case này và đồng bộ các Tactical Decisions liên quan.</p>
+                </div>
+                <div id="escalate-room-error" class="hidden rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-600 dark:text-red-300"></div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-border">
+                    <button type="button" onclick="closeEscalateCaseModal()" class="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium transition">Hủy bỏ</button>
+                    <button id="escalate-room-submit-btn" type="submit" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed">
+                        <i data-lucide="siren" class="h-3.5 w-3.5"></i>
+                        <span>Đưa vào Room đã chọn</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal: Create Tactical Decision -->
+    <div id="modal-create-decision" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="iris-panel w-full max-w-lg p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="create-decision-modal-title">
+            <div class="flex items-center justify-between border-b border-border pb-3">
+                <h3 id="create-decision-modal-title" class="text-sm font-bold text-foreground inline-flex items-center gap-2">
+                    <i data-lucide="gavel" class="h-4 w-4 text-amber-500"></i>
+                    <span>Ban Hành Decision Tác Chiến</span>
+                </h3>
+                <button type="button" onclick="closeCreateDecisionModal()" class="text-muted-foreground hover:text-foreground p-1 rounded" aria-label="Đóng">
+                    <i data-lucide="x" class="h-4 w-4"></i>
+                </button>
+            </div>
+            <form onsubmit="submitNewDecision(event)" class="space-y-3 text-xs">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="dec-case-id" class="block font-medium text-muted-foreground mb-1">Case ngữ cảnh</label>
+                        <select id="dec-case-id" onchange="prefillDecisionTarget()" class="iris-input w-full px-2.5 py-2 text-xs font-mono">
+                            <option value="">Chung Room</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="dec-action-type" class="block font-medium text-muted-foreground mb-1">Loại Quyết Định</label>
+                        <select id="dec-action-type" onchange="prefillDecisionTarget()" class="iris-input w-full px-2.5 py-2 text-xs">
+                            <option value="BLOCK_IP">Chặn IP (pfSense)</option>
+                            <option value="ISOLATE_ENDPOINT">Cô lập Endpoint (Wazuh)</option>
+                            <option value="RELEASE_ENDPOINT">Mở cô lập Endpoint</option>
+                            <option value="QUARANTINE_FILE">Cách ly File (Wazuh AR)</option>
+                            <option value="FLAG_ASSET">Đánh dấu Compromised</option>
+                            <option value="CLOSE_CASE">Đóng hồ sơ Case</option>
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label for="dec-target" class="block font-medium text-muted-foreground mb-1">Mục tiêu (IP / Agent / Agent|File / ASSET / CASE) *</label>
+                    <input id="dec-target" required type="text" placeholder="192.168.63.140 / 002 / 002|/tmp/mal.sh / ASSET-0003..." class="iris-input w-full px-3 py-2 text-xs font-mono">
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div class="sm:col-span-2">
+                        <label for="dec-reason" class="block font-medium text-muted-foreground mb-1">Lý do ra quyết định</label>
+                        <input id="dec-reason" type="text" placeholder="Lý do ra quyết định tác chiến..." class="iris-input w-full px-3 py-2 text-xs">
+                    </div>
+                    <div>
+                        <label for="dec-ttl-seconds" class="block font-medium text-muted-foreground mb-1">Thời hạn (TTL)</label>
+                        <select id="dec-ttl-seconds" class="iris-input w-full px-2.5 py-2 text-xs font-mono">
+                            <option value="3600" selected>TTL 1 giờ</option>
+                            <option value="1800">TTL 30 phút</option>
+                            <option value="14400">TTL 4 giờ</option>
+                            <option value="86400">TTL 24 giờ</option>
+                            <option value="0">Không TTL</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-border">
+                    <button type="button" onclick="closeCreateDecisionModal()" class="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium transition">Hủy bỏ</button>
+                    <button type="submit" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition">
+                        <i data-lucide="gavel" class="h-3.5 w-3.5"></i>
+                        <span>Thực thi Decision</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Safety Confirmation Modal for Reverting Active Controls / Decisions -->
+    <div id="modal-confirm-revert" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="iris-panel w-full max-w-lg p-5 space-y-4 shadow-2xl border-rose-500/40" role="dialog" aria-modal="true" aria-labelledby="revert-modal-title">
+            <div class="flex items-start justify-between gap-3 border-b border-border pb-3">
+                <div>
+                    <h3 id="revert-modal-title" class="text-sm font-bold text-rose-600 dark:text-rose-400 flex items-center gap-2">
+                        <i data-lucide="triangle-alert" class="h-4 w-4"></i>
+                        <span>Xác nhận Đảo ngược Kiểm soát (Human Safety Gate)</span>
+                    </h3>
+                    <div id="revert-modal-header-meta" class="text-[11px] font-mono text-muted-foreground mt-1"></div>
+                </div>
+                <button type="button" onclick="closeRevertConfirmModal()" class="inline-flex items-center justify-center text-muted-foreground hover:text-foreground text-sm p-1 rounded" aria-label="Đóng">
+                    <i data-lucide="x" class="h-4 w-4"></i>
+                </button>
+            </div>
+
+            <div id="revert-modal-origin" class="text-xs rounded-lg p-2.5 border border-border bg-muted/40"></div>
+            <div id="revert-modal-impact-banner" class="text-xs rounded-lg p-3 border border-amber-500/40 bg-amber-500/10 space-y-1.5"></div>
+
+            <form onsubmit="confirmRevertModalSubmit(event)" class="space-y-3">
+                <input type="hidden" id="revert-modal-decision-id" value="">
+                <div>
+                    <label for="revert-confirm-reason" class="block text-xs font-semibold text-foreground mb-1">
+                        Lý do đảo ngược bắt buộc (Audit Log &amp; Case Timeline) <span class="text-rose-500">*</span>
+                    </label>
+                    <textarea id="revert-confirm-reason" rows="3" required placeholder="Nhập lý do chi tiết (ví dụ: Đã xác minh xử lý sạch tiến trình trên Linux Server / False Positive)..." class="iris-input w-full px-3 py-2 text-xs"></textarea>
+                    <div id="revert-confirm-error" class="hidden text-[11px] text-rose-500 font-medium mt-1"></div>
+                </div>
+                <div class="flex justify-end gap-2 pt-2 border-t border-border">
+                    <button type="button" onclick="closeRevertConfirmModal()" class="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium transition">Hủy bỏ</button>
+                    <button id="btn-confirm-revert-submit" type="submit" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition">
+                        <i data-lucide="undo-2" class="h-3.5 w-3.5"></i>
+                        <span>Xác nhận &amp; Thực thi Đảo ngược</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script src="/static/vendor/lucide.min.js"></script>
+    <script src="/static/js/core/store.js"></script>
+    <script src="/static/js/core/utils.js"></script>
+    <script src="/static/js/core/shell.js"></script>
+    <script src="/static/js/modules/cases.js"></script>
+    <script src="/static/js/modules/alerts.js"></script>
+    <script src="/static/js/modules/misp.js"></script>
+    <script src="/static/js/modules/assets.js"></script>
+    <script src="/static/js/modules/rooms.js"></script>
+    <script src="/static/js/modules/dashboard.js"></script>
+    <script src="/static/js/app.js"></script>
 </body>
 </html>
-
