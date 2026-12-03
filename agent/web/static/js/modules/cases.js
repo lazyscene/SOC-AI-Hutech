@@ -665,6 +665,11 @@ function renderCaseDetail(c, parentIncidents, force = false) {
         tabBodyHtml = _renderCaseTimelineTab(c, alerts, matchingDecisions);
     }
 
+    const prevSummaryScrollEl = document.getElementById('case-ai-summary-scroll');
+    const prevSummaryScrollTop = (prevSummaryScrollEl && prevSummaryScrollEl.dataset.caseId === c.id)
+        ? prevSummaryScrollEl.scrollTop
+        : 0;
+
     detailEl.innerHTML = `
         <header class="border-b border-border bg-card px-5 pt-4 pb-5 space-y-4">
             <button type="button" onclick="closeCaseDetail()" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition">
@@ -737,6 +742,11 @@ function renderCaseDetail(c, parentIncidents, force = false) {
             ${tabBodyHtml}
         </div>
     `;
+
+    if (prevSummaryScrollTop > 0) {
+        const nextSummaryScrollEl = document.getElementById('case-ai-summary-scroll');
+        if (nextSummaryScrollEl) nextSummaryScrollEl.scrollTop = prevSummaryScrollTop;
+    }
 }
 
 function _renderCaseSummaryTab(c, existingDraft) {
@@ -763,30 +773,19 @@ function _renderCaseSummaryTab(c, existingDraft) {
     ).join(' ');
 
     return `
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div class="lg:col-span-7 space-y-4">
-                <div class="rounded-lg border border-border bg-card p-4 space-y-2.5">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div class="lg:col-span-7">
+                <div class="rounded-lg border border-border bg-card p-4 flex flex-col gap-2.5">
                     <div class="flex items-center justify-between border-b border-border/70 pb-2">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">AI Investigation Summary</h3>
                         <span class="text-[11px] font-mono text-muted-foreground">SLM calls: ${Number(c.slm_calls || 0)}</span>
                     </div>
-                    <div class="text-xs leading-relaxed text-foreground whitespace-pre-wrap">${escapeHtml(c.summary || 'Chưa có tóm tắt phân tích từ Qwen AI.')}</div>
+                    <div id="case-ai-summary-scroll" data-case-id="${escapeHtml(c.id)}" class="max-h-[460px] lg:max-h-[540px] overflow-y-auto pr-2 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words">${escapeHtml(c.summary || 'Chưa có tóm tắt phân tích từ Qwen AI.')}</div>
                     ${actionsList ? `<div class="pt-2 border-t border-border/70 flex flex-wrap items-center gap-1.5"><span class="text-[11px] text-muted-foreground mr-1">SOAR Actions:</span>${actionsList}</div>` : ''}
                 </div>
-
-                <div class="rounded-lg border border-border bg-card p-4 space-y-2">
-                    <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Threat Intelligence Context</h3>
-                    <div class="text-xs font-mono text-foreground/90 whitespace-pre-wrap break-words">${escapeHtml(c.ti_summary || 'Chưa ghi nhận kết quả Threat Intelligence cho Case này.')}</div>
-                </div>
-
-                ${escList ? `
-                <div class="rounded-lg border border-border bg-card p-4 space-y-2">
-                    <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Lifecycle &amp; Escalation Reasons</h3>
-                    <ul class="space-y-1">${escList}</ul>
-                </div>` : ''}
             </div>
 
-            <div class="lg:col-span-5">
+            <div class="lg:col-span-5 space-y-4">
                 <div class="rounded-lg border border-border bg-card p-4 space-y-3">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground inline-flex items-center gap-1.5">
@@ -795,7 +794,7 @@ function _renderCaseSummaryTab(c, existingDraft) {
                         </h3>
                         ${statusPill}
                     </div>
-                    <textarea id="case-analyst-note-input" rows="8" oninput="onCaseNoteInput('${escapeHtml(c.id)}', this.value)" placeholder="Ghi chú nhận định điều tra, giả thuyết tấn công, bàn giao ca trực..." class="iris-input w-full px-3 py-2 text-xs leading-relaxed">${escapeHtml(draftText)}</textarea>
+                    <textarea id="case-analyst-note-input" rows="6" oninput="onCaseNoteInput('${escapeHtml(c.id)}', this.value)" placeholder="Ghi chú nhận định điều tra, giả thuyết tấn công, bàn giao ca trực..." class="iris-input w-full px-3 py-2 text-xs leading-relaxed">${escapeHtml(draftText)}</textarea>
                     <div class="flex items-center justify-between gap-2">
                         <span class="text-[11px] text-muted-foreground">Lưu bền vững vào hồ sơ Case</span>
                         <button id="btn-save-case-note" type="button" onclick="saveCaseAnalystNote('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition disabled:opacity-50">
@@ -804,6 +803,17 @@ function _renderCaseSummaryTab(c, existingDraft) {
                         </button>
                     </div>
                 </div>
+
+                <div class="rounded-lg border border-border bg-card p-4 space-y-2">
+                    <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground border-b border-border/70 pb-2">Threat Intelligence Context</h3>
+                    <div class="max-h-48 overflow-y-auto pr-1 text-xs font-mono text-foreground/90 whitespace-pre-wrap break-words">${escapeHtml(c.ti_summary || 'Chưa ghi nhận kết quả Threat Intelligence cho Case này.')}</div>
+                </div>
+
+                ${escList ? `
+                <div class="rounded-lg border border-border bg-card p-4 space-y-2">
+                    <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground border-b border-border/70 pb-2">Lifecycle &amp; Escalation Reasons</h3>
+                    <ul class="max-h-48 overflow-y-auto pr-1 space-y-1">${escList}</ul>
+                </div>` : ''}
             </div>
         </div>
     `;

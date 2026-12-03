@@ -1,7 +1,9 @@
 import os
 import json
+import re
 import sqlite3
 import datetime
+import time
 import requests
 from typing import Optional, List, Dict, Any, Tuple
 from web.state import log_event
@@ -15,6 +17,55 @@ def get_db_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
     return conn
+
+def _ensure_feed_meta_table(cursor: sqlite3.Cursor) -> None:
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS feed_sync_meta (
+            feed_name TEXT PRIMARY KEY,
+            last_sync_ts REAL NOT NULL DEFAULT 0,
+            cooldown_until REAL NOT NULL DEFAULT 0
+        );
+    """)
+
+
+def _can_sync_feed(feed_name: str, min_interval_seconds: float, now_ts: Optional[float] = None) -> Tuple[bool, int]:
+    now = float(time.time() if now_ts is None else now_ts)
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        _ensure_feed_meta_table(cursor)
+        cursor.execute(
+            "SELECT last_sync_ts, cooldown_until FROM feed_sync_meta WHERE feed_name = ?;",
+            (feed_name,),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return True, 0
+        last_ts = float(row["last_sync_ts"] or 0.0)
+        cooldown_until = float(row["cooldown_until"] or 0.0)
+        blocked_until = max(last_ts + float(min_interval_seconds), cooldown_until)
+        if now < blocked_until:
+            return False, max(1, int(blocked_until - now))
+    return True, 0
+
+
+def _mark_feed_synced(feed_name: str, now_ts: Optional[float] = None, cooldown_seconds: float = 0.0) -> None:
+    now = float(time.time() if now_ts is None else now_ts)
+    cd_until = now + float(cooldown_seconds) if cooldown_seconds > 0 else 0.0
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        _ensure_feed_meta_table(cursor)
+        cursor.execute(
+            """
+            INSERT INTO feed_sync_meta (feed_name, last_sync_ts, cooldown_until)
+            VALUES (?, ?, ?)
+            ON CONFLICT(feed_name) DO UPDATE SET
+                last_sync_ts = excluded.last_sync_ts,
+                cooldown_until = excluded.cooldown_until;
+            """,
+            (feed_name, now, cd_until),
+        )
+        conn.commit()
+
 
 def init_misp_vault():
     """Khởi tạo cấu trúc bảng SQLite và seed dữ liệu ban đầu từ file JSON nếu database trống"""
@@ -34,6 +85,7 @@ def init_misp_vault():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_iocs_indicator ON iocs(indicator);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_iocs_type ON iocs(type);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_iocs_source ON iocs(source);")
+        _ensure_feed_meta_table(cursor)
         conn.commit()
 
         # Luôn đồng bộ các IOC mặc định từ misp_iocs.json (INSERT OR IGNORE)
@@ -321,13 +373,111 @@ def fetch_open_misp_feeds() -> Dict[str, Any]:
         log_event("ERROR", f"Lỗi tải Ipsum Feed: {e}")
 
     # -------------------------------------------------------------
+    # FEED 4: ThreatFox Recent IOCs (abuse.ch Auth-Key, 60-min cooldown)
+    # -------------------------------------------------------------
+    abusech_auth_key = (os.getenv("ABUSECH_AUTH_KEY") or "").strip()
+    now_ts = time.time()
+    if abusech_auth_key:
+        tf_allowed, tf_wait = _can_sync_feed("threatfox_recent", 3600.0, now_ts)
+        if not tf_allowed:
+            sources_synced.append(f"ThreatFox (cooldown {tf_wait // 60 + 1}m)")
+        else:
+            try:
+                tf_url = "https://threatfox-api.abuse.ch/api/v1/"
+                tf_headers = {"User-Agent": headers["User-Agent"], "Auth-Key": abusech_auth_key}
+                res = requests.post(tf_url, headers=tf_headers, json={"query": "get_iocs", "days": 3}, timeout=12)
+                if res.status_code in (403, 429):
+                    _mark_feed_synced("threatfox_recent", now_ts, cooldown_seconds=10800.0)
+                    sources_synced.append(f"ThreatFox (cooldown HTTP {res.status_code})")
+                    log_event("WARNING", f"ThreatFox HTTP {res.status_code} -> kích hoạt cooldown bảo vệ 3h.")
+                elif res.status_code == 200:
+                    payload = res.json() if isinstance(res.json(), dict) else {}
+                    if str(payload.get("query_status") or "").lower() == "ok":
+                        tf_count = 0
+                        for item in (payload.get("data") or [])[:5000]:
+                            if not isinstance(item, dict):
+                                continue
+                            raw_val = str(item.get("ioc") or "").strip()
+                            raw_type = str(item.get("ioc_type") or "").lower()
+                            if not raw_val:
+                                continue
+                            if raw_type == "ip:port":
+                                val = raw_val.rsplit(":", 1)[0].strip()
+                                itype = "ip"
+                            elif raw_type in ("sha256_hash", "md5_hash", "sha1_hash"):
+                                val = raw_val.lower()
+                                itype = "sha256" if raw_type == "sha256_hash" else "hash"
+                            elif raw_type == "domain":
+                                val = raw_val.lower()
+                                itype = "domain"
+                            elif raw_type == "url":
+                                val = raw_val
+                                itype = "url"
+                            else:
+                                continue
+                            malware = str(item.get("malware") or item.get("threat_type") or "ThreatFox IOC").strip()
+                            ingested_records.append((
+                                val,
+                                itype,
+                                f"ThreatFox ({malware})",
+                                "ThreatFox",
+                                "High",
+                                now_str,
+                            ))
+                            tf_count += 1
+                        _mark_feed_synced("threatfox_recent", now_ts)
+                        sources_synced.append(f"ThreatFox ({tf_count} IOCs)")
+                        log_event("MISP", f"ThreatFox: Đã nạp {tf_count} IOCs mới.")
+            except Exception as e:
+                log_event("ERROR", f"Lỗi tải ThreatFox Feed: {e}")
+
+        # -------------------------------------------------------------
+        # FEED 5: MalwareBazaar Recent SHA256 (abuse.ch Auth-Key, 60-min cooldown)
+        # -------------------------------------------------------------
+        mb_allowed, mb_wait = _can_sync_feed("malwarebazaar_recent", 3600.0, now_ts)
+        if not mb_allowed:
+            sources_synced.append(f"MalwareBazaar Recent (cooldown {mb_wait // 60 + 1}m)")
+        else:
+            try:
+                mb_url = "https://bazaar.abuse.ch/export/txt/sha256/recent/"
+                mb_headers = {"User-Agent": headers["User-Agent"], "Auth-Key": abusech_auth_key}
+                res = requests.get(mb_url, headers=mb_headers, timeout=12)
+                if res.status_code in (403, 429):
+                    _mark_feed_synced("malwarebazaar_recent", now_ts, cooldown_seconds=10800.0)
+                    sources_synced.append(f"MalwareBazaar Recent (cooldown HTTP {res.status_code})")
+                    log_event("WARNING", f"MalwareBazaar Recent Feed HTTP {res.status_code} -> kích hoạt cooldown bảo vệ 3h.")
+                elif res.status_code == 200:
+                    mb_count = 0
+                    for line in res.text.splitlines():
+                        line = line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        if re.fullmatch(r"[0-9a-fA-F]{64}", line):
+                            ingested_records.append((
+                                line.lower(),
+                                "sha256",
+                                "MalwareBazaar Recent Sample",
+                                "MalwareBazaar Feed",
+                                "High",
+                                now_str,
+                            ))
+                            mb_count += 1
+                            if mb_count >= 5000:
+                                break
+                    _mark_feed_synced("malwarebazaar_recent", now_ts)
+                    sources_synced.append(f"MalwareBazaar Recent ({mb_count} SHA256)")
+                    log_event("MISP", f"MalwareBazaar Recent: Đã nạp {mb_count} SHA256.")
+            except Exception as e:
+                log_event("ERROR", f"Lỗi tải MalwareBazaar Recent Feed: {e}")
+
+    # -------------------------------------------------------------
     # BATCH INSERT VÀO SQLITE DATABASE
     # -------------------------------------------------------------
     total_added = len(ingested_records)
     total_in_db = 0
-    if ingested_records:
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        if ingested_records:
             cursor.executemany("""
                 INSERT INTO iocs (indicator, type, threat_name, source, confidence, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?)
@@ -339,8 +489,8 @@ def fetch_open_misp_feeds() -> Dict[str, Any]:
                     updated_at = excluded.updated_at;
             """, ingested_records)
             conn.commit()
-            cursor.execute("SELECT COUNT(*) as count FROM iocs;")
-            total_in_db = cursor.fetchone()["count"]
+        cursor.execute("SELECT COUNT(*) as count FROM iocs;")
+        total_in_db = cursor.fetchone()["count"]
 
     log_event("MISP", f"Hoàn tất đồng bộ! Đã nạp {total_added} records. Tổng số IOCs hiện tại trong SQLite: {total_in_db}")
     return {

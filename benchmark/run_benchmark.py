@@ -184,13 +184,33 @@ class DryRunSandbox:
         self._patch(ti_tools, "CACHE_TTL_SECONDS", (86400 * 3650) if self.ti_cache_ttl <= 0 else self.ti_cache_ttl)
         self._patch(ti_tools, "TI_CACHE", merged_cache)
 
+        if hasattr(ti_tools, "reset_ti_budgets"):
+            ti_tools.reset_ti_budgets()
+
         if self.ti_offline:
             self._patch(ti_tools, "VIRUSTOTAL_API_KEY", "")
+            self._patch(ti_tools, "VIRUSTOTAL_API_KEYS", "")
+            self._patch(ti_tools, "HYBRID_ANALYSIS_API_KEY", "")
             self._patch(ti_tools, "ABUSEIPDB_API_KEY", "")
+            self._patch(ti_tools, "ABUSECH_AUTH_KEY", "")
+            self._patch(ti_tools, "OTX_API_KEY", "")
+            self._patch(ti_tools, "GREYNOISE_API_KEY", "")
+            self._patch(ti_tools, "CIRCL_HASHLOOKUP_ENABLED", False)
+            self._patch(ti_tools, "SHODAN_INTERNETDB_ENABLED", False)
 
         # Wrap TI rate limiter & HTTP client to never crash and always record rate limits
         orig_rate_limit_vt = ti_tools.rate_limit_vt
         sandbox = self
+        ti_hosts = (
+            "virustotal.com",
+            "hybrid-analysis.com",
+            "abuseipdb.com",
+            "mb-api.abuse.ch",
+            "otx.alienvault.com",
+            "api.greynoise.io",
+            "hashlookup.circl.lu",
+            "internetdb.shodan.io",
+        )
 
         def safe_rate_limit_vt() -> bool:
             ok = orig_rate_limit_vt()
@@ -201,21 +221,25 @@ class DryRunSandbox:
         self._patch(ti_tools, "rate_limit_vt", safe_rate_limit_vt)
 
         orig_requests_get = ti_tools.requests.get
+        orig_requests_post = ti_tools.requests.post
 
-        def guarded_ti_get(url: str, *args, **kwargs):
-            try:
-                resp = orig_requests_get(url, *args, **kwargs)
-                if getattr(resp, "status_code", None) == 429 and (
-                    "virustotal.com" in str(url) or "abuseipdb.com" in str(url)
-                ):
-                    sandbox.sample_ctx["ti_rate_limited"] = True
-                return resp
-            except Exception:
-                if "virustotal.com" in str(url) or "abuseipdb.com" in str(url):
-                    sandbox.sample_ctx["ti_rate_limited"] = True
-                raise
+        def _wrap_ti_http(orig_fn):
+            def guarded_http(url: str, *args, **kwargs):
+                is_ti = any(host in str(url) for host in ti_hosts)
+                try:
+                    resp = orig_fn(url, *args, **kwargs)
+                    if getattr(resp, "status_code", None) in (429, 403) and is_ti:
+                        sandbox.sample_ctx["ti_rate_limited"] = True
+                    return resp
+                except Exception:
+                    if is_ti:
+                        sandbox.sample_ctx["ti_rate_limited"] = True
+                    raise
 
-        self._patch(ti_tools.requests, "get", guarded_ti_get)
+            return guarded_http
+
+        self._patch(ti_tools.requests, "get", _wrap_ti_http(orig_requests_get))
+        self._patch(ti_tools.requests, "post", _wrap_ti_http(orig_requests_post))
 
         orig_check_ip = ti_tools.tool_check_ip_reputation
         orig_check_hash = ti_tools.tool_check_file_hash
@@ -367,6 +391,8 @@ class DryRunSandbox:
             tools_base.TOOLS_MAP[name] = orig_fn
         for target, attr, old_val in reversed(self._saved):
             setattr(target, attr, old_val)
+        if hasattr(ti_tools, "reset_ti_budgets"):
+            ti_tools.reset_ti_budgets()
 
 
 def evaluate_single_sample(record: Dict[str, Any], sandbox: DryRunSandbox) -> Dict[str, Any]:

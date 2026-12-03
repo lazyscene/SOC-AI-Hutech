@@ -1354,7 +1354,7 @@ function _renderDecisionDetailPanel(d, activeRoom, opts = {}) {
                     </button>
                 </div>
 
-                <div id="stream-decision-detail-scroll" class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+                <div id="stream-decision-detail-scroll" class="flex-1 min-h-0 max-h-[500px] xl:max-h-none overflow-y-auto p-3.5 space-y-3 text-xs">
                     <div class="space-y-2 border-b border-border pb-3">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <span class="font-mono font-bold text-sm text-amber-700 dark:text-amber-300">${escapeHtml(d.id)}</span>
@@ -1943,7 +1943,7 @@ function _renderRoomStreamTab(activeRoom, force = false) {
                                     </div>
                                     <span class="text-[10px] font-mono text-muted-foreground shrink-0">${escapeHtml(m.time || '')}</span>
                                 </div>
-                                <div class="whitespace-pre-line leading-relaxed text-xs ${bodyCls}">${_linkifyChatDecisionMentions(m.text || '')}</div>
+                                <div class="whitespace-pre-line break-words leading-relaxed text-xs ${bodyCls}">${_linkifyChatDecisionMentions(m.text || '')}</div>
                             </div>
                         </div>
                     `;
@@ -2090,7 +2090,7 @@ function _renderStreamDecisionPane(activeRoom, force = false) {
             </div>
             <div class="flex flex-wrap items-center gap-1">${chips}</div>
         </div>
-        <div id="stream-decision-list-scroll" class="flex-1 overflow-y-auto max-h-[505px] divide-y divide-border/70">${listHtml}</div>
+        <div id="stream-decision-list-scroll" class="flex-1 min-h-0 overflow-y-auto max-h-[460px] xl:max-h-none divide-y divide-border/70">${listHtml}</div>
     `;
     paneBody.dataset.streamMode = 'list';
     paneBody.dataset.streamDecId = '';

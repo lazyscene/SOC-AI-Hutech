@@ -1,4 +1,50 @@
-# Changelog (so với commit `82a5ca8`)
+# Changelog (so với commit `8d140c1`)
+
+- **Branch:** `scene`
+- **Commit trước:** `8d140c1` — `feat(ui,perf): redesign Contingency Rooms & Alerts triage workspace, stabilize live polling, add gzip/cache-busting and IBM Plex typography` *(cùng cập nhật giao diện `bc06f40`)*
+- **Mục tiêu trọng tâm:** **Khắc phục triệt để tình trạng overlimit / `HTTP 429` của VirusTotal API** (Free Tier `4 req/phút`, `500 req/ngày`) khi chạy cường độ cao và benchmark nhiều vòng bằng **kiến trúc Threat Intelligence đa tầng (`Waterfall`) + `ProviderBudgetGuard`**, kết hợp **Record-and-Replay pre-warm cache**, mở rộng SQLite **MISP Vault** có khóa cooldown chống ban 72h, và tinh chỉnh cuộn độc lập trên Web GUI.
+
+---
+
+### 1. Xử lý triệt để vấn đề Overlimit VirusTotal API qua Kiến trúc Threat Intel Đa tầng (`agent/core/threat_intel_resolver.py`, `agent/tools/threat_intel_tools.py`, `agent/core/misp_vault.py`)
+
+- **Nguyên nhân gốc được giải quyết:**
+  - Trước đây mọi tra cứu Public IP và File Hash (kể cả file OS/gói chuẩn hay IOC đã nằm trong `misp_vault.db`) đều gọi trực tiếp sang VirusTotal API v3, kết hợp TTL cache ngắn (`3600s` = 1 giờ) khiến quota `4 req/phút` liên tục bị chạm trần `HTTP 429` khi phân tích cường độ cao hoặc replay benchmark.
+- **Deep Module `ThreatIntelResolver` & `ProviderBudgetGuard` (`agent/core/threat_intel_resolver.py`, `agent/tools/threat_intel_tools.py`):**
+  - **Bảo vệ hạn mức & Circuit Breaker (`ProviderBudgetGuard`):** Áp trần theo phút/ngày cho từng provider; hỗ trợ **xoay vòng nhiều key VirusTotal** (`VIRUSTOTAL_API_KEYS`); cấu hình **Hybrid Analysis** ở ngưỡng an toàn `180 req/phút` (trong quota `200/phút`) kèm tự động tạm dừng `60s` ngay khi đọc thấy header `X-RateLimit-Remaining: 0`; kích hoạt circuit breaker cooldown (`900s–10800s`) khi gặp `429`/`403`.
+  - **Chuỗi tra cứu File Hash 4 tầng (`tool_check_file_hash`):**
+    1. **Tầng 0 (`TI_CACHE` + `misp_vault.db`):** Nâng cache thành TTL thích ứng (**7 ngày** cho kết quả xác định `MALICIOUS`/`CLEAN`, **24 giờ** cho `404/UNKNOWN`, tuyệt đối **không cache** lỗi `TI_ERROR`/`429`). Khớp IOC nội bộ trong `misp_vault.db` trả kết luận `Verdict: MALICIOUS` ngay lập tức (`~1 ms`, `0` HTTP call ra ngoài).
+    2. **Tầng 1 (Miễn phí, không cần API key — CIRCL Hashlookup):** Đối chiếu hash với kho NIST NSRL / gói phần mềm chuẩn; chỉ kết luận `Verdict: CLEAN` khi `hashlookup:trust >= 50` kèm trường provenance hợp lệ (`FileName`/`ProductCode`/...), và bắt ngay cờ `KnownMalicious` thành `MALICIOUS` — giải tải phần lớn cảnh báo FIM hệ điều hành sạch trước khi chạm tới các API giới hạn quota.
+    3. **Tầng 2 (Sandbox & Vùng xám — Hybrid Analysis API v2, `200 req/phút`):** Tự động rẽ nhánh `GET /api/v2/overview/{sha256}` cho SHA256 và `POST /api/v2/search/hash` cho MD5/SHA1 (chỉ đọc overview đã có, không tiêu tốn quota 100 sandbox submissions/ngày), quy đổi `malicious` / `threat_score >= 70` / `av_detect >= 25` → `MALICIOUS`, `whitelisted` / `no specific threat (score=0, av=0)` → `CLEAN`, hoặc giữ gợi ý `SUSPICIOUS`.
+    4. **Tầng 3 (Chốt hạ — VirusTotal API v3):** Chỉ gọi cuối chuỗi khi Tầng 0–2 đều chưa kết luận được.
+  - **Chuỗi tra cứu Public IP đa tầng (`tool_check_ip_reputation`):**
+    - Tận dụng `misp_vault.db` (Feodo Tracker / URLhaus / Ipsum) làm **Tầng 0 short-circuit** ngay cả cho Public IP; qua **GreyNoise Community** (`RIOT`/`benign`/`malicious`) ở Tầng 1; **AbuseIPDB** (`>=50%` short-circuit bỏ qua VT) + **LevelBlue OTX IPv4** + **Shodan InternetDB** (miễn phí, không cần key — ports/CVEs/tags) ở Tầng 2; **VirusTotal IP** chỉ kích hoạt làm chốt hạ khi cả AbuseIPDB lẫn OTX đều lỗi/hết quota.
+- **Mở rộng MISP Vault kèm khóa Cooldown SQLite (`agent/core/misp_vault.py`):**
+  - Thêm bảng `feed_sync_meta` áp cooldown tối thiểu **60 phút/lần đồng bộ** (tự giãn **3 giờ** nếu gặp `403`/`429`) cho **ThreatFox Recent IOCs** và **MalwareBazaar Recent SHA256** (tự bật khi có `ABUSECH_AUTH_KEY`), tránh rủi ro bị khóa 72h.
+
+### 2. Pre-Warm Cache & Cách ly Benchmark `--ti-offline` (`benchmark/`, `.env.example`, `docker-compose.yml`)
+
+- **Pre-warm Snapshot theo chuẩn Record-and-Replay (`benchmark/prewarm_ti_cache.py`):**
+  - Trích xuất hash hợp lệ (loại trừ hash rỗng 0-byte) và Public IP duy nhất từ tập `*.jsonl`, chạy qua đúng chuỗi `ThreatIntelResolver` một lần duy nhất để lưu snapshot vào `ti_cache_benchmark.json` (hỗ trợ `--dry-run`, `--delay`, `--max-vt`, resume bỏ qua IOC đã cache).
+- **Cách ly hoàn toàn mọi tầng TI mạng khi Benchmark (`benchmark/run_benchmark.py`):**
+  - `DryRunSandbox(ti_offline=True)` tự động tắt sạch cả các tầng không cần key (`CIRCL_HASHLOOKUP_ENABLED=False`, `SHODAN_INTERNETDB_ENABLED=False`) lẫn toàn bộ key (`HYBRID_ANALYSIS_API_KEY`, `VIRUSTOTAL_API_KEYS`, `ABUSEIPDB_API_KEY`, `OTX_API_KEY`, `GREYNOISE_API_KEY`, `ABUSECH_AUTH_KEY`), đồng thời giám sát cả `requests.get` lẫn `requests.post`.
+- **Cấu hình môi trường:** Bổ sung khai báo các biến tùy chọn vào `.env.example` và truyền biến qua `docker-compose.yml` (`soc-ai-agent`).
+
+### 3. Tinh chỉnh giao diện Web UI & Điều phối Case → Room (`agent/web/`)
+
+- Bổ sung hệ thống **Dark Mode 4 tầng** (matte steel-slate `#182026 → #262f37 → #303b45 → #3c4853` + crimson accents), **Modal chọn / tạo Contingency Room** khi escalate Case (`#modal-escalate-case-room`, bỏ gán nhầm phòng ngẫu nhiên) và **reskin Contingency Rooms Directory** sang lưới thẻ chữ nhật phân màu theo độ nguy hại (commit `bc06f40`).
+- Giới hạn chiều cao kèm thanh cuộn độc lập cho vùng **AI Investigation Summary** trong Case Detail (giữ nguyên vị trí cuộn khi live-poll) và cố định khung cuộn cho 2 tab **Stream** / **Decisions** trong Room Workspace (`cases.js`, `rooms.js`, `index.html`).
+
+### 4. Kiểm thử (`tests/`)
+
+- Tạo mới [tests/test_threat_intel_multitier.py](file:///home/oem/mini-soc-docker/tests/test_threat_intel_multitier.py) (21 test TDD) kiểm thử `ProviderBudgetGuard`, Hybrid Analysis `GET /overview/{sha256}` & `POST /search/hash`, header `X-RateLimit-Remaining: 0`, fallback VT, CIRCL Known-Good/KnownMalicious, Public IP waterfall, SQLite feed cooldown 60 phút và `DryRunSandbox(ti_offline=True)` + `prewarm_ti_cache.py`.
+- Xác minh toàn diện sau chỉnh sửa cuối: **84/84 unit tests OK**, kiểm thử live chuỗi TI đa tầng (MISP `1.4ms`, CIRCL `CLEAN`, Hybrid Analysis `HTTP 200/404`, AbuseIPDB + Shodan InternetDB), và chạy thử `prewarm` + dry-run replay 4 mẫu từ `pilot_v0.jsonl` với live `qwen3.5:4b` (`errors_now=0`, `ti_rate_limited_now=0`).
+
+---
+
+# Changelog các phiên bản trước
+
+## Changelog (so với commit `82a5ca8`)
 
 - **Branch:** `scene`
 - **Commit trước:** `82a5ca8` — `feat(ui,fim): redesign Alerts & Cases flat IRIS layout, add Alert Detail editing, and fix Linux FIM noise & confirmation bias`
@@ -41,8 +87,6 @@
 - Xác minh tổng thể sau chỉnh sửa cuối: **61/61 unit tests OK** (`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`), `node --check` trên toàn bộ JS Web GUI **OK**, kiểm tra đóng mở thẻ `index.html` **OK**, và kiểm thử trực tiếp trên Google Chrome (split/table mode, quick queue tabs, filter, IOCs, typography & 0 lỗi JS).
 
 ---
-
-# Changelog các phiên bản trước
 
 ## Changelog (so với commit `e302f9a`)
 

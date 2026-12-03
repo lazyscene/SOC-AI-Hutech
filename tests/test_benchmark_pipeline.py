@@ -310,10 +310,16 @@ class TestBenchmarkRunDryRunAndResume(unittest.TestCase):
                 status_code = 429
                 text = "rate limit"
 
+            class _Fake404Resp:
+                status_code = 404
+                text = "not found"
+
             def guard_requests_forbidden(*args, **kwargs):
                 url = str(args[0] if args else kwargs.get("url", ""))
                 if "virustotal.com" in url:
                     return _Fake429Resp()
+                if "hashlookup.circl.lu" in url:
+                    return _Fake404Resp()
                 raise AssertionError(f"Real external HTTP call escaped Dry-Run sandbox: {url}")
 
             with (
@@ -387,6 +393,7 @@ class TestBenchmarkRunDryRunAndResume(unittest.TestCase):
             with (
                 patch.object(controller, "call_ollama", side_effect=fake_call_ollama_recovery),
                 patch.object(ti_tools, "VIRUSTOTAL_API_KEY", ""),
+                patch.object(ti_tools, "CIRCL_HASHLOOKUP_ENABLED", False),
             ):
                 summary_retry = run_bench_mod.run_benchmark(
                     input_path=dataset_path,
