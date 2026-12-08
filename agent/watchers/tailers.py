@@ -248,6 +248,11 @@ def extract_hashes_and_metadata(data: dict, full_log: str = "") -> Tuple[Optiona
                 if h and "md5" not in hashes_dict:
                     hashes_dict["md5"] = h
 
+    if not file_path:
+        win_target_file = safe_get(data, "data", "win", "eventdata", "targetFilename")
+        if win_target_file and isinstance(win_target_file, str) and win_target_file.strip():
+            file_path = win_target_file.strip()
+
     win_hashes = safe_get(data, "data", "win", "eventdata", "hashes")
     if win_hashes:
         sysmon_parsed = extract_sysmon_hashes(win_hashes)

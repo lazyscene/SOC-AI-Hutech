@@ -26,6 +26,7 @@ _TOKEN_CACHE: Dict[str, Any] = {
     "expires_at": 0.0,
 }
 JWT_CACHE_TTL_SECONDS = 800
+_EXECUTABLE_EXTENSIONS = (".exe", ".com", ".scr", ".bat", ".cmd", ".elf", ".out")
 
 
 def validate_target_agent(agent_id: str) -> Tuple[bool, str]:
@@ -187,9 +188,26 @@ def execute_phase1_fast_containment(
     killed_target = None
     ar_logs = []
 
-    # Bước 1.1: Cách ly file nếu đường dẫn hợp lệ và không phải file hệ thống lõi
+    path_ok = False
+    path_res = ""
     if file_path:
         path_ok, path_res = validate_quarantine_path(file_path)
+
+    # Bước 1.1: Dừng tiến trình độc hại trước khi cách ly file để tránh Windows giữ lock handle trên .exe đang chạy
+    proc_target = process_id or process_name
+    if not proc_target and file_path and path_ok:
+        base_name = path_res.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if base_name.lower().endswith(_EXECUTABLE_EXTENSIONS):
+            proc_target = base_name
+
+    if proc_target:
+        ok_k, msg_k = dispatch_wazuh_ar(clean_agent, "!kill-process", ["kill", str(proc_target)])
+        if ok_k:
+            killed_target = str(proc_target)
+        ar_logs.append(msg_k)
+
+    # Bước 1.2: Cách ly file nếu đường dẫn hợp lệ và không phải file hệ thống lõi
+    if file_path:
         if path_ok:
             ok_q, msg_q = dispatch_wazuh_ar(clean_agent, "!quarantine-file", ["quarantine", path_res])
             file_quarantined = ok_q
@@ -199,14 +217,6 @@ def execute_phase1_fast_containment(
         else:
             log_event("WARNING", path_res)
             ar_logs.append(path_res)
-
-    # Bước 1.2: Dừng tiến trình độc hại nếu có PID hoặc tên tiến trình
-    proc_target = process_id or process_name
-    if proc_target:
-        ok_k, msg_k = dispatch_wazuh_ar(clean_agent, "!kill-process", ["kill", str(proc_target)])
-        if ok_k:
-            killed_target = str(proc_target)
-        ar_logs.append(msg_k)
 
     # Bước 1.3: Cô lập mạng tạm thời qua Wazuh Active Response
     ok_iso, msg_iso = dispatch_wazuh_ar(clean_agent, "!isolate-endpoint", ["temp-isolate", victim_ip or clean_agent])

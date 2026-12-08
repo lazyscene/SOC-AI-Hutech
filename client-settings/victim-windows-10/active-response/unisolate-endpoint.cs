@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace WazuhActiveResponse
@@ -20,6 +21,30 @@ namespace WazuhActiveResponse
             "WazuhIso_Allow_Loopback_In",
             "WazuhIso_Allow_Loopback_Out",
         };
+
+        private static readonly string[] ProfileKeys = new string[]
+        {
+            "domainprofile",
+            "privateprofile",
+            "publicprofile",
+        };
+
+        private static readonly Regex ValidPolicyRegex = new Regex(
+            @"^(blockinbound|blockinboundalways|allowinbound),(allowoutbound|blockoutbound)$",
+            RegexOptions.IgnoreCase
+        );
+
+        private static string SanitizePolicy(string rawPolicy)
+        {
+            string clean = (rawPolicy ?? "").Trim().ToLowerInvariant();
+            return ValidPolicyRegex.IsMatch(clean) ? clean : "blockinbound,allowoutbound";
+        }
+
+        private static string SanitizeState(string rawState)
+        {
+            string clean = (rawState ?? "").Trim().ToLowerInvariant();
+            return (clean == "off") ? "off" : "on";
+        }
 
         private static string GetLogPath()
         {
@@ -120,16 +145,19 @@ namespace WazuhActiveResponse
 
             string mode = ExtractMode(payload);
             string restorePolicy = "blockinbound,allowoutbound";
+            Dictionary<string, object> savedProfiles = null;
             string stateFile = GetStateFile();
             if (File.Exists(stateFile))
             {
                 try
                 {
                     var stateObj = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(stateFile, Encoding.UTF8));
-                    if (stateObj != null && stateObj.ContainsKey("previous_policy"))
+                    if (stateObj != null)
                     {
-                        string saved = Convert.ToString(stateObj["previous_policy"]).Trim();
-                        if (!string.IsNullOrEmpty(saved)) restorePolicy = saved;
+                        if (stateObj.ContainsKey("previous_policy"))
+                            restorePolicy = SanitizePolicy(Convert.ToString(stateObj["previous_policy"]));
+                        if (stateObj.ContainsKey("profiles") && stateObj["profiles"] is Dictionary<string, object>)
+                            savedProfiles = (Dictionary<string, object>)stateObj["profiles"];
                     }
                 }
                 catch { }
@@ -138,13 +166,39 @@ namespace WazuhActiveResponse
             foreach (string name in RuleNames)
                 RunNetsh(string.Format("advfirewall firewall delete rule name=\"{0}\"", name));
 
-            int rc = RunNetsh("advfirewall set allprofiles firewallpolicy " + restorePolicy);
+            int rc = 0;
+            bool restoredPerProfile = false;
+            var restoredSummary = new List<string>();
+            if (savedProfiles != null)
+            {
+                foreach (string key in ProfileKeys)
+                {
+                    object profObj;
+                    if (!savedProfiles.TryGetValue(key, out profObj) || !(profObj is Dictionary<string, object>))
+                        continue;
+                    var prof = (Dictionary<string, object>)profObj;
+                    string pPolicy = prof.ContainsKey("policy") ? SanitizePolicy(Convert.ToString(prof["policy"])) : restorePolicy;
+                    string pState = prof.ContainsKey("state") ? SanitizeState(Convert.ToString(prof["state"])) : "on";
+                    rc |= RunNetsh(string.Format("advfirewall set {0} firewallpolicy {1}", key, pPolicy));
+                    rc |= RunNetsh(string.Format("advfirewall set {0} state {1}", key, pState));
+                    restoredSummary.Add(string.Format("{0}={1}:{2}", key, pState, pPolicy));
+                    restoredPerProfile = true;
+                }
+            }
+
+            if (!restoredPerProfile)
+            {
+                rc = RunNetsh("advfirewall set allprofiles firewallpolicy " + restorePolicy);
+                restoredSummary.Add("allprofiles=" + restorePolicy);
+            }
+
             try { if (File.Exists(stateFile)) File.Delete(stateFile); } catch { }
 
+            string summaryStr = string.Join("; ", restoredSummary.ToArray());
             if (rc == 0)
-                LogAr(string.Format("UNISOLATED endpoint (mode={0}, restored_policy={1})", mode, restorePolicy));
+                LogAr(string.Format("UNISOLATED endpoint (mode={0}, restored={1})", mode, summaryStr));
             else
-                LogAr(string.Format("WARNING unisolation finished with non-zero netsh exit status (mode={0})", mode));
+                LogAr(string.Format("WARNING unisolation finished with non-zero netsh exit status (mode={0}, restored={1})", mode, summaryStr));
 
             return 0;
         }

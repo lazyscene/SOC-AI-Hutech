@@ -268,6 +268,51 @@ class TestWazuhActiveResponseScripts(unittest.TestCase):
             self.assertIn("ISOLATED endpoint (mode=temp-isolate, manager_ip=192.168.171.34)", ar_text)
             self.assertIn("UNISOLATED endpoint (mode=release-network)", ar_text)
 
+    def test_windows_quarantine_source_includes_lock_recovery_and_protected_processes(self):
+        q_cs = os.path.join(
+            PROJECT_ROOT,
+            "client-settings",
+            "victim-windows-10",
+            "active-response",
+            "quarantine-file.cs",
+        )
+        with open(q_cs, "r", encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("ProtectedProcessNames", src)
+        self.assertIn("TerminateLockingProcessesForPath", src)
+        self.assertIn("MoveFileWithLockRecovery", src)
+        self.assertIn("catch (IOException", src)
+        self.assertIn("FileShare.ReadWrite", src)
+
+    def test_windows_isolation_sources_capture_and_restore_profiles(self):
+        iso_cs = os.path.join(
+            PROJECT_ROOT,
+            "client-settings",
+            "victim-windows-10",
+            "active-response",
+            "isolate-endpoint.cs",
+        )
+        uniso_cs = os.path.join(
+            PROJECT_ROOT,
+            "client-settings",
+            "victim-windows-10",
+            "active-response",
+            "unisolate-endpoint.cs",
+        )
+        with open(iso_cs, "r", encoding="utf-8") as fh:
+            iso_src = fh.read()
+        with open(uniso_cs, "r", encoding="utf-8") as fh:
+            uniso_src = fh.read()
+
+        self.assertIn("CaptureFirewallProfiles", iso_src)
+        self.assertIn("advfirewall show allprofiles", iso_src)
+        self.assertIn("advfirewall set allprofiles state on", iso_src)
+        for profile in ("domainprofile", "privateprofile", "publicprofile"):
+            self.assertIn(profile, iso_src)
+            self.assertIn(profile, uniso_src)
+        self.assertIn("ValidPolicyRegex", uniso_src)
+        self.assertIn("firewallpolicy", uniso_src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1861,6 +1861,87 @@ class TestCaseManagement(unittest.TestCase):
             self.assertEqual(q_drifted["status"], "REVERTED")
             self.assertEqual(q_drifted["drift_status"], "DRIFT_FILE_RESTORED")
 
+    def test_decode_base64_supports_powershell_utf16le_and_utf8(self):
+        """tool_decode_base64 giải mã sạch cả chuỗi UTF-16LE của PowerShell -EncodedCommand lẫn UTF-8."""
+        import base64
+        from tools.analysis_tools import tool_decode_base64
+
+        ps_cmd = r"Copy-Item 'C:\LabStaging\lab_beacon.exe' 'C:\Users\victim2\Downloads\invoice_beacon.exe'"
+        b64_utf16 = base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
+        res_utf16 = tool_decode_base64(b64_utf16)
+        self.assertIn(ps_cmd, res_utf16)
+        self.assertNotIn("\x00", res_utf16)
+
+        utf8_cmd = "whoami && id"
+        b64_utf8 = base64.b64encode(utf8_cmd.encode("utf-8")).decode("ascii").rstrip("=")
+        res_utf8 = tool_decode_base64(b64_utf8)
+        self.assertIn(utf8_cmd, res_utf8)
+
+    def test_phase1_kills_before_quarantine_and_infers_executable_name(self):
+        """Phase 1 chạy !kill-process trước !quarantine-file; tự suy tên .exe nếu FIM chưa có PID, bỏ qua file không thực thi."""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        win_exe = r"C:\Users\victim2\Downloads\invoice_beacon.exe"
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch):
+            res_exe = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=win_exe,
+                reason="Running malicious exe",
+            )
+        self.assertTrue(res_exe["executed"])
+        self.assertEqual(res_exe["killed_process"], "invoice_beacon.exe")
+        self.assertEqual(
+            [cmd for _, cmd, _ in dispatched],
+            ["!kill-process", "!quarantine-file", "!isolate-endpoint"],
+        )
+        self.assertEqual(dispatched[0][2], ["kill", "invoice_beacon.exe"])
+
+        dispatched.clear()
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch):
+            res_txt = execute_phase1_fast_containment(
+                agent_id="002",
+                agent_name="victim-linux-server",
+                victim_ip="192.168.214.10",
+                file_path="/tmp/static_note.txt",
+                reason="Static non-executable file",
+            )
+        self.assertTrue(res_txt["executed"])
+        self.assertIsNone(res_txt["killed_process"])
+        self.assertEqual(
+            [cmd for _, cmd, _ in dispatched],
+            ["!quarantine-file", "!isolate-endpoint"],
+        )
+
+    def test_extract_hashes_and_metadata_reads_sysmon_target_filename(self):
+        """extract_hashes_and_metadata đọc fallback data.win.eventdata.targetFilename cho Sysmon Event ID 11 (92203/92213)."""
+        from watchers.tailers import extract_hashes_and_metadata
+
+        sysmon_e11 = {
+            "rule": {"id": "92203", "level": 6, "groups": ["sysmon", "sysmon_eid11_detections", "windows"]},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                        "processId": "5908",
+                        "targetFilename": r"C:\Users\victim2\Downloads\invoice_beacon.exe",
+                    }
+                }
+            },
+        }
+        primary_hash, file_hashes, file_path, event_type = extract_hashes_and_metadata(sysmon_e11, "")
+        self.assertIsNone(primary_hash)
+        self.assertEqual(file_hashes, [])
+        self.assertEqual(file_path, r"C:\Users\victim2\Downloads\invoice_beacon.exe")
+        self.assertIsNone(event_type)
+
 
 if __name__ == "__main__":
     unittest.main()
