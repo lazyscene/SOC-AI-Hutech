@@ -1942,6 +1942,130 @@ class TestCaseManagement(unittest.TestCase):
         self.assertEqual(file_path, r"C:\Users\victim2\Downloads\invoice_beacon.exe")
         self.assertIsNone(event_type)
 
+    def test_windows_sysmon_noise_suppression_and_full_log_extraction(self):
+        """Chặn vòng lặp 92043 của Wazuh AR & nhiễu Windows Update 92219, đồng thời giữ nhạy tấn công thật và trích commandLine cho 92057."""
+        from watchers.tailers import process_alert_event, last_alert_time
+
+        last_alert_time.clear()
+
+        # 1. Self-triggered Rule 92043 from isolate-endpoint.exe under SYSTEM -> suppressed
+        ar_loop_alert = {
+            "id": "win-ar-loop-1",
+            "rule": {"id": "92043", "level": 10, "groups": ["sysmon", "sysmon_eid1_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\System32\\netsh.exe",
+                        "commandLine": r'\"C:\\Windows\\system32\\netsh.exe\" advfirewall firewall add rule name=\"WazuhIso_Allow_Wazuh_Out\"',
+                        "parentImage": r"C:\\Program Files (x86)\\ossec-agent\\active-response\\bin\\isolate-endpoint.exe",
+                        "parentUser": r"NT AUTHORITY\\SYSTEM",
+                        "user": r"NT AUTHORITY\\SYSTEM",
+                        "processId": "5500",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_ar = process_alert_event(ar_loop_alert)
+            self.assertIsNone(res_ar)
+            mock_thread.assert_not_called()
+
+        # 2. Real attacker running netsh from cmd.exe as victim2 -> MUST still trigger & populate full_log
+        attacker_netsh_alert = {
+            "id": "win-atk-netsh-1",
+            "rule": {"id": "92043", "level": 10, "groups": ["sysmon", "sysmon_eid1_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\System32\\netsh.exe",
+                        "commandLine": r'\"C:\\Windows\\system32\\netsh.exe\" advfirewall set allprofiles state off',
+                        "parentImage": r"C:\\Windows\\System32\\cmd.exe",
+                        "parentUser": r"DESKTOP-5KLST79\\victim2",
+                        "user": r"DESKTOP-5KLST79\\victim2",
+                        "processId": "6100",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_atk = process_alert_event(attacker_netsh_alert)
+            self.assertIsNotNone(res_atk)
+            mock_thread.assert_called_once()
+            self.assertIn("advfirewall set allprofiles state off", res_atk.full_log)
+            self.assertIn("ParentImage=C:\\Windows\\System32\\cmd.exe", res_atk.full_log)
+
+        # 3. Benign Windows Update DLL in SoftwareDistribution\Download by svchost under SYSTEM -> suppressed
+        wu_noise_alert = {
+            "id": "win-wu-1",
+            "rule": {"id": "92219", "level": 6, "groups": ["sysmon", "sysmon_eid11_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\system32\\svchost.exe",
+                        "targetFilename": r"C:\\Windows\\SoftwareDistribution\\Download\\916aee6a\\UpdateAgent.dll",
+                        "user": r"NT AUTHORITY\\SYSTEM",
+                        "processId": "1192",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_wu = process_alert_event(wu_noise_alert)
+            self.assertIsNone(res_wu)
+            mock_thread.assert_not_called()
+
+        # 4. Suspicious DLL drop into C:\Windows\Temp by powershell as victim2 -> MUST still trigger
+        evil_dll_alert = {
+            "id": "win-evil-dll-1",
+            "rule": {"id": "92217", "level": 6, "groups": ["sysmon", "sysmon_eid11_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                        "targetFilename": r"C:\\Windows\\Temp\\evil.dll",
+                        "user": r"DESKTOP-5KLST79\\victim2",
+                        "processId": "7001",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_evil_dll = process_alert_event(evil_dll_alert)
+            self.assertIsNotNone(res_evil_dll)
+            mock_thread.assert_called_once()
+            self.assertEqual(res_evil_dll.file_path, r"C:\Windows\Temp\evil.dll")
+
+        # 5. Rule 92057 EncodedCommand (with IP inside commandLine) -> full_log populated, src_ip stays "unknown"
+        b64_payload = "RwBlAHQALQBTAGUAcgB2AGkAYwBlAA=="
+        enc_cmd_alert = {
+            "id": "win-92057-1",
+            "full_log": None,
+            "rule": {"id": "92057", "level": 12, "groups": ["sysmon", "sysmon_eid1_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                        "commandLine": f'\\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\\" -EncodedCommand {b64_payload} # 192.168.63.99',
+                        "parentImage": r"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                        "user": r"DESKTOP-5KLST79\\victim2",
+                        "processId": "3920",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_enc = process_alert_event(enc_cmd_alert)
+            self.assertIsNotNone(res_enc)
+            mock_thread.assert_called_once()
+            self.assertIn(f"-EncodedCommand {b64_payload}", res_enc.full_log)
+            self.assertEqual(res_enc.src_ip, "unknown")
+            self.assertIsNone(enc_cmd_alert["full_log"])
+
 
 if __name__ == "__main__":
     unittest.main()

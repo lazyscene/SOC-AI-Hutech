@@ -31,3 +31,24 @@
   </rule>
 
 </group>
+
+<group name="local,windows,sysmon,noise_suppression,">
+
+  <!-- Suppress self-triggered Sysmon Event 1 detections spawned by Wazuh Active Response binaries under SYSTEM -->
+  <rule id="100301" level="0">
+    <if_group>sysmon_eid1_detections</if_group>
+    <field name="win.eventdata.parentImage" type="pcre2">(?i)^[c-z]:\\{1,2}Program Files \(x86\)\\{1,2}ossec-agent\\{1,2}active-response\\{1,2}bin\\{1,2}(isolate-endpoint|unisolate-endpoint|quarantine-file|restore-file|kill-process)\.exe$</field>
+    <field name="win.eventdata.parentUser" type="pcre2">(?i)^NT AUTHORITY\\{1,2}SYSTEM$</field>
+    <description>Ignore Sysmon Event 1 detections spawned by Wazuh Active Response binaries under SYSTEM.</description>
+  </rule>
+
+  <!-- Suppress benign Windows Update DLL/binary downloads in SoftwareDistribution\Download by SYSTEM update services -->
+  <rule id="100302" level="0">
+    <if_sid>92217, 92219</if_sid>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)^[c-z]:\\{1,2}Windows\\{1,2}SoftwareDistribution\\{1,2}Download\\{1,2}</field>
+    <field name="win.eventdata.user" type="pcre2">(?i)^NT AUTHORITY\\{1,2}SYSTEM$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)(?:^|\\{1,2})(svchost|wuauclt|TiWorker|UsoClient|MoUsoCoreWorker)\.exe$</field>
+    <description>Ignore benign Windows Update file drops in SoftwareDistribution\Download by SYSTEM update processes.</description>
+  </rule>
+
+</group>

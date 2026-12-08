@@ -31,6 +31,98 @@ IGNORED_FIM_PATHS = [
     ".local/share/gvfs-metadata/"
 ]
 
+_WAZUH_WIN_AR_PARENT_RE = re.compile(
+    r"^[a-z]:\\program files \(x86\)\\ossec-agent\\active-response\\bin\\"
+    r"(isolate-endpoint|unisolate-endpoint|quarantine-file|restore-file|kill-process)\.exe$",
+    re.IGNORECASE,
+)
+_WIN_UPDATE_DOWNLOAD_RE = re.compile(
+    r"^[a-z]:\\windows\\softwaredistribution\\download\\",
+    re.IGNORECASE,
+)
+_WIN_UPDATE_IMAGES = {
+    "svchost.exe",
+    "wuauclt.exe",
+    "tiworker.exe",
+    "usoclient.exe",
+    "mousocoreworker.exe",
+}
+
+
+def _clean_win_event_value(val) -> str:
+    """Chuẩn hóa chuỗi từ data.win.eventdata (bỏ escape JSON kép \\\" và \\\\)."""
+    if val is None or not isinstance(val, str):
+        return ""
+    s = val.strip().replace('\\"', '"')
+    is_unc = s.startswith("\\\\")
+    s = re.sub(r"\\{2,}", r"\\", s)
+    if is_unc and not s.startswith("\\\\"):
+        s = "\\" + s
+    return s.strip()
+
+
+def build_windows_event_full_log(data: dict) -> str:
+    """Trích xuất ngữ cảnh Windows Sysmon/EventChannel khi trường full_log bị bỏ trống."""
+    eventdata = safe_get(data, "data", "win", "eventdata")
+    if isinstance(eventdata, dict):
+        field_order = (
+            ("Image", "image"),
+            ("CommandLine", "commandLine"),
+            ("ParentImage", "parentImage"),
+            ("ParentCommandLine", "parentCommandLine"),
+            ("TargetFilename", "targetFilename"),
+            ("User", "user"),
+            ("ParentUser", "parentUser"),
+        )
+        parts = []
+        for label, key in field_order:
+            cleaned = _clean_win_event_value(eventdata.get(key))
+            if cleaned:
+                parts.append(f"{label}={cleaned}")
+        if parts:
+            return "Windows Sysmon/EventChannel: " + " | ".join(parts)
+
+    sys_msg = safe_get(data, "data", "win", "system", "message")
+    if isinstance(sys_msg, str) and sys_msg.strip():
+        return _clean_win_event_value(sys_msg)[:1500]
+    return ""
+
+
+def is_benign_windows_sysmon_noise(data: dict, rule_id: str, rule_groups: list) -> bool:
+    """
+    Lọc chặt nhiễu Sysmon Windows tại tầng Ingestion:
+    1. Rule 92043/92044 do chính Wazuh Active Response (.exe) chạy dưới quyền SYSTEM -> chống tự kích hoạt lặp lại.
+    2. Rule 92217/92219 do tiến trình Windows Update (svchost/wuauclt/...) tải bản vá vào SoftwareDistribution\\Download.
+    """
+    eventdata = safe_get(data, "data", "win", "eventdata")
+    if not isinstance(eventdata, dict):
+        return False
+
+    rid = str(rule_id or "").strip()
+    groups = set(str(g) for g in (rule_groups or []))
+
+    parent_image = _clean_win_event_value(eventdata.get("parentImage"))
+    parent_user = _clean_win_event_value(eventdata.get("parentUser"))
+    user = _clean_win_event_value(eventdata.get("user"))
+    image = _clean_win_event_value(eventdata.get("image"))
+    target_filename = _clean_win_event_value(eventdata.get("targetFilename"))
+
+    if (rid in ("92043", "92044") or "sysmon_eid1_detections" in groups):
+        effective_parent_user = (parent_user or user).lower()
+        if _WAZUH_WIN_AR_PARENT_RE.match(parent_image) and effective_parent_user == r"nt authority\system":
+            return True
+
+    if rid in ("92217", "92219"):
+        img_base = image.rsplit("\\", 1)[-1].lower() if image else ""
+        if (
+            _WIN_UPDATE_DOWNLOAD_RE.match(target_filename)
+            and user.lower() == r"nt authority\system"
+            and img_base in _WIN_UPDATE_IMAGES
+        ):
+            return True
+
+    return False
+
 def is_broadcast_or_ignored(ip_str: str) -> bool:
     """Kiểm tra IP có phải địa chỉ Broadcast, Multicast hoặc Host GPU cần bỏ qua không"""
     if not ip_str or ip_str == "unknown":
@@ -165,7 +257,7 @@ def extract_ip(data: dict) -> str:
             return clean
 
     # Nếu là sự kiện mạng nhưng không có trong data, tìm trong full_log
-    full_log = data.get("full_log", "")
+    full_log = str(data.get("full_log") or "")
     ips = re.findall(r'\b(?:192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b', full_log)
     if ips:
         return ips[0]
@@ -249,9 +341,9 @@ def extract_hashes_and_metadata(data: dict, full_log: str = "") -> Tuple[Optiona
                     hashes_dict["md5"] = h
 
     if not file_path:
-        win_target_file = safe_get(data, "data", "win", "eventdata", "targetFilename")
-        if win_target_file and isinstance(win_target_file, str) and win_target_file.strip():
-            file_path = win_target_file.strip()
+        win_target_file = _clean_win_event_value(safe_get(data, "data", "win", "eventdata", "targetFilename"))
+        if win_target_file:
+            file_path = win_target_file
 
     win_hashes = safe_get(data, "data", "win", "eventdata", "hashes")
     if win_hashes:
@@ -321,7 +413,13 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
     rule_id = str(rule.get("id", ""))
     level = int(rule.get("level", 0))
     rule_groups = rule.get("groups", [])
-    full_log = data.get("full_log", "")
+
+    if is_benign_windows_sysmon_noise(data, rule_id, rule_groups):
+        return None
+
+    full_log = str(data.get("full_log") or "")
+    if not full_log.strip():
+        full_log = build_windows_event_full_log(data)
 
     # Bóc tách Hash & File Metadata (Rule 3)
     primary_hash, file_hashes, file_path, event_type = extract_hashes_and_metadata(data, full_log)
@@ -331,11 +429,12 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
     agent_ip = str(safe_get(data, "agent", "ip") or "unknown")
     syscheck = safe_get(data, "syscheck")
 
-    process_name = (
+    raw_process_name = (
         safe_get(data, "syscheck", "audit", "process", "name") or
         safe_get(data, "data", "win", "eventdata", "image") or
         safe_get(data, "data", "audit", "exe")
     )
+    process_name = _clean_win_event_value(raw_process_name) if isinstance(raw_process_name, str) else raw_process_name
     raw_pid = (
         safe_get(data, "syscheck", "audit", "process", "id") or
         safe_get(data, "data", "win", "eventdata", "processId") or
