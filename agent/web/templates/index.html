@@ -643,6 +643,18 @@
                                         <option value="NETWORK">NETWORK</option>
                                         <option value="ENDPOINT">ENDPOINT</option>
                                     </select>
+                                    <select id="case-filter-date" onchange="onCaseDateFilterChange(this.value)" class="iris-input px-2.5 py-1.5 text-xs">
+                                        <option value="">Tất cả ngày</option>
+                                        <option value="TODAY">Hôm nay</option>
+                                        <option value="YESTERDAY">Hôm qua</option>
+                                        <option value="LAST_7D">7 ngày gần nhất</option>
+                                        <option value="CUSTOM">Chọn ngày...</option>
+                                    </select>
+                                    <input id="case-filter-date-custom" type="date" onchange="onCaseFilterChange()" class="hidden iris-input px-2 py-1 text-xs font-mono" title="Chọn ngày cụ thể (UTC+7)">
+                                    <button id="btn-toggle-all-case-dates" type="button" onclick="toggleAllCaseDateGroups()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-border bg-card hover:bg-muted text-xs text-muted-foreground hover:text-foreground transition whitespace-nowrap" title="Mở rộng hoặc thu gọn các nhóm ngày">
+                                        <i data-lucide="chevrons-up-down" class="h-3.5 w-3.5"></i>
+                                        <span>Mở hết ngày</span>
+                                    </button>
                                     <div class="relative">
                                         <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
                                         <input id="case-search" oninput="onCaseFilterChange()" type="text" placeholder="Tìm mã Case, IP, Agent..." class="iris-input pl-8 pr-2.5 py-1.5 w-48 font-mono text-xs">

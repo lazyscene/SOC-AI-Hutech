@@ -13,11 +13,13 @@ AGENT_DIR = os.path.join(REPO_ROOT, "agent")
 if AGENT_DIR not in sys.path:
     sys.path.insert(0, AGENT_DIR)
 
-from core.case_manager import ingest_alert_into_case  # noqa: E402
-from core.controller import run_agent_loop  # noqa: E402
+from core.case_manager import finalize_case_analysis, ingest_alert_into_case  # noqa: E402
+from core.controller import replay_case_alerts, run_agent_loop  # noqa: E402
 from core.models import EMPTY_FILE_HASHES, is_empty_file_hash  # noqa: E402
+from core.parsers import parse_verdict  # noqa: E402
 from core.safety_gate import reset_safety_rate_limits  # noqa: E402
 from tools.threat_intel_tools import TI_CACHE, tool_check_file_hash  # noqa: E402
+from watchers.tailers import last_alert_time, process_alert_event  # noqa: E402
 from web.state import STATE, get_agent_memory_context  # noqa: E402
 
 
@@ -30,6 +32,7 @@ EICAR_MD5 = "44d88612fea8a8f36de82e1278abb02f"
 class TestFimNoiseAndBiasFixes(unittest.TestCase):
     def setUp(self):
         reset_safety_rate_limits()
+        last_alert_time.clear()
         TI_CACHE.clear()
         STATE["cases"] = []
         STATE["parent_incidents"] = []
@@ -252,6 +255,200 @@ class TestFimNoiseAndBiasFixes(unittest.TestCase):
         self.assertIn("T1565.001", sys_prompt)
         self.assertIn("TUYET DOI KHONG suy dien TRUE POSITIVE", sys_prompt)
         self.assertEqual(STATE["decisions"][0]["verdict"], "UNKNOWN")
+
+    def test_parse_verdict_handles_markdown_table_and_rubric_headings_case_0067(self):
+        ti_unknown = (
+            "[TI Hash] Hash chua tung xuat hien tren CIRCL/HybridAnalysis/VT va MISP (404 Not Found). "
+            "Verdict: UNKNOWN | [TI Hash] Khong the hoan tat tra cuu TI. Status: TI_ERROR / UNKNOWN"
+        )
+        # CASE-0067 Run #1: Section 2 rubric headings + Section 4 Markdown conclusion table
+        case_0067_run1 = (
+            "## PHÂN TÍCH CASE CASE-0067\n\n"
+            "### 2. ĐÁNH GIÁ THEO BẢNG CHUNG (EVIDENCE-BASED RUBRIC)\n\n"
+            "#### ✅ TRUE POSITIVE TIÊU CHÍ:\n"
+            "- ❌ Không có verdict MALICIOUS từ Threat Intel\n"
+            "- ❌ Không có process_name (null)\n\n"
+            "#### ✅ FALSE POSITIVE TIÊU CHÍ:\n"
+            "- ✅ File thuộc thư mục `.cache` - hợp lệ cho hệ thống desktop\n\n"
+            "### 4. KẾT LUẬN\n\n"
+            "| Phân quyet | MITRE ATT&CK | Threat Intelligence | Nguyên nhân & Biện pháp |\n"
+            "|------------|---------------|---------------------|------------------------|\n"
+            "| **FALSE POSITIVE** | T1565.001 (không xác nhận) | UNKNOWN/404 Not Found | Thay đổi checksum file cache hợp lệ. |\n\n"
+            "**HÀNH ĐỘNG ĐỀ XUẤT:**\n"
+            "- ✅ **KHÔNG** thực thi `tool_wazuh_endpoint_response`\n"
+        )
+        self.assertEqual(
+            parse_verdict(case_0067_run1, is_fim=True, ti_summary=ti_unknown),
+            "FALSE POSITIVE",
+        )
+
+        # CASE-0067 Run #4: explicit Phân quyet followed by prose containing 'quyết định' and 'UNKNOWN'
+        case_0067_run4 = (
+            "## KẾT LUẬN CUỐI CÙNG\n\n"
+            "- **Phân quyet:** FALSE POSITIVE\n"
+            "- **MITRE ATT&CK:** T1565.001 - Stored Data Manipulation (KHÔNG XÁC NHẬN)\n"
+            "- **Threat Intelligence:** UNKNOWN (Hash không có trong TI databases)\n"
+            "- **Nguyên nhân & Biện pháp:** FIM alert với hash UNKNOWN và process_name null - "
+            "KHÔNG đủ bằng chứng để xác nhận malicious activity. Theo dõi tiếp tục, thu thập thêm context trước khi quyết định hành động.\n"
+        )
+        self.assertEqual(
+            parse_verdict(case_0067_run4, is_fim=True, ti_summary=ti_unknown),
+            "FALSE POSITIVE",
+        )
+
+    def test_parse_verdict_ignores_prose_negations_history_tables_and_truncated_thinking(self):
+        # CASE-0052: Explicit FALSE POSITIVE followed by prose saying 'phân loại TRUE POSITIVE'
+        case_0052 = (
+            "### 5. KẾT LUẬN CHÍNH THỨC\n\n"
+            "Phan quyet: FALSE POSITIVE\n"
+            "Threat Intelligence: UNKNOWN - Hash không có trong database TI (404 Not Found)\n"
+            "- Không đủ bằng chứng để phân loại TRUE POSITIVE theo rubric evidence-based\n"
+        )
+        self.assertEqual(parse_verdict(case_0052, is_fim=True), "FALSE POSITIVE")
+
+        # CASE-0053: Parenthetical explanation referencing TRUE POSITIVE on the same conclusion line
+        case_0053 = (
+            "│ PHÂN QUYẾT: UNKNOWN (không đủ bằng chứng để xác nhận TRUE POSITIVE) │\n"
+        )
+        self.assertEqual(parse_verdict(case_0053, is_fim=True), "UNKNOWN")
+
+        # CASE-0055 Run #1: Horizontal Markdown table with UNKNOWN and negation reasoning in later column
+        case_0055_table = (
+            "| Phân quyet | MITRE ATT&CK | Threat Intelligence | Lý do |\n"
+            "|------------|--------------|---------------------|-------|\n"
+            "| **UNKNOWN** | T1105 - Ingress Tool Transfer | Không có hash | chưa đủ căn cứ TRUE POSITIVE. |\n"
+        )
+        self.assertEqual(parse_verdict(case_0055_table, is_fim=True), "UNKNOWN")
+
+        # CASE-0055 Run #2: Incident History table containing an earlier TRUE POSITIVE + final FALSE POSITIVE box
+        case_0055_hist = (
+            "### C. Lịch sử Incident (Incident History Memory)\n"
+            "| Thời gian | Rule | Verdict | Ghi chú |\n"
+            "|------------|------|---------|---------|\n"
+            "| 07:33:40 | Netsh used to add firewall rule | FALSE POSITIVE | - |\n"
+            "| 02:42:10 | Netsh used to add firewall rule | TRUE POSITIVE | Có payload độc hại |\n\n"
+            "## 5. KẾT LUẬN (VERDICT)\n"
+            "│  PHÂN QUYẾT: FALSE POSITIVE                                     │\n"
+        )
+        self.assertEqual(parse_verdict(case_0055_hist, is_fim=True), "FALSE POSITIVE")
+
+        # CASE-0063: Truncated Thinking Process with no conclusion section must NOT turn into TRUE POSITIVE
+        case_0063_thinking = (
+            "Thinking Process:\n"
+            "* Previous History: There was a TRUE POSITIVE for UpdateAgent.dll before.\n"
+            "* Decision: Since file_hashes is null, I cannot confirm TRUE POSITIVE.\n"
+        )
+        self.assertEqual(parse_verdict(case_0063_thinking, is_fim=True), "UNKNOWN")
+
+        # Valid TRUE POSITIVE cases must continue to parse cleanly
+        self.assertEqual(parse_verdict("Phan quyet: TRUE POSITIVE\nConfirmed C2.", is_fim=True), "TRUE POSITIVE")
+        self.assertEqual(
+            parse_verdict(
+                "| Phân quyet | MITRE ATT&CK |\n|---|---|\n| **TRUE POSITIVE** | T1059 |\n",
+                is_fim=True,
+            ),
+            "TRUE POSITIVE",
+        )
+        self.assertEqual(parse_verdict("Phan quyet: SUSPICIOUS", has_blocked_ip=True), "TRUE POSITIVE")
+
+    def test_replay_case_alerts_resets_stale_verdict_history_and_recomputes_severity(self):
+        ingested = ingest_alert_into_case(
+            {
+                "source": "Wazuh FIM (syscheck)",
+                "rule_id": "550",
+                "level": 7,
+                "title": "Integrity checksum changed.",
+                "agent": "victim-linux-server",
+                "agent_id": "002",
+                "src_ip": "unknown",
+                "agent_ip": "192.168.214.10",
+                "victim_ip": "192.168.214.10",
+                "file_path": "/home/server/Documents/sample.txt",
+                "event_type": "modified",
+                "primary_hash": EMPTY_SHA256,
+            },
+            now_ts=1700001000.0,
+        )
+        case_obj = ingested["case"]
+        case_id = case_obj["id"]
+
+        # Pollute case with an erroneous initial TRUE POSITIVE -> severity escalates to HIGH
+        finalize_case_analysis(case_id, verdict="TRUE POSITIVE", summary_text="Erroneous parse")
+        self.assertEqual(case_obj["verdict"], "TRUE POSITIVE")
+        self.assertEqual(case_obj["severity"], "HIGH")
+
+        # Normal incremental finalize (without reset) still enforces Worst-Verdict
+        finalize_case_analysis(case_id, verdict="FALSE POSITIVE", summary_text="Incremental FP")
+        self.assertEqual(case_obj["verdict"], "TRUE POSITIVE")
+        self.assertEqual(case_obj["verdict_history"], ["TRUE POSITIVE", "FALSE POSITIVE"])
+
+        # Replay AI must reset stale verdict_history and recompute severity downward (HIGH -> MEDIUM for level=7)
+        with patch(
+            "core.controller.call_ollama",
+            return_value={
+                "message": {
+                    "role": "assistant",
+                    "content": "- Phan quyet: FALSE POSITIVE\n- Nguyen nhan & Bien phap: Tep hop le.",
+                }
+            },
+        ), patch("core.controller.save_persistent_state"), patch("core.case_manager.save_persistent_state"):
+            replayed = replay_case_alerts(case_id)
+
+        self.assertEqual(replayed, 1)
+        self.assertEqual(case_obj["verdict"], "FALSE POSITIVE")
+        self.assertEqual(case_obj["verdict_history"], ["FALSE POSITIVE"])
+        self.assertEqual(case_obj["severity"], "MEDIUM")
+        self.assertTrue(any("Replay AI" in r for r in case_obj.get("escalation_reasons", [])))
+
+    def test_tailer_ignores_linux_dot_cache_fim_noise(self):
+        cache_alert = {
+            "id": "fim-cache-550",
+            "rule": {
+                "id": "550",
+                "level": 7,
+                "description": "Integrity checksum changed.",
+                "groups": ["ossec", "syscheck"],
+            },
+            "agent": {
+                "id": "002",
+                "name": "victim-linux-server",
+                "ip": "192.168.214.10",
+            },
+            "syscheck": {
+                "path": "/home/server/.cache/lxqt-notificationd/unattended.list",
+                "event": "modified",
+                "sha256_after": "62cebb0bcbc82b13f9ee7bc88497b619f68ee0aae54b19d3bbaa850af172d908",
+            },
+        }
+        normal_alert = {
+            "id": "fim-doc-550",
+            "rule": {
+                "id": "550",
+                "level": 7,
+                "description": "Integrity checksum changed.",
+                "groups": ["ossec", "syscheck"],
+            },
+            "agent": {
+                "id": "002",
+                "name": "victim-linux-server",
+                "ip": "192.168.214.10",
+            },
+            "syscheck": {
+                "path": "/home/server/Documents/script.sh",
+                "event": "modified",
+                "sha256_after": "131f95c51cc819465fa1797f6ccacf9d494aaaff46fa3eac73ae63ffbdfd8267",
+            },
+        }
+
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_ignored = process_alert_event(cache_alert, is_historical=False)
+            self.assertIsNone(res_ignored)
+            self.assertFalse(mock_thread.called)
+
+            res_kept = process_alert_event(normal_alert, is_historical=False)
+            self.assertIsNotNone(res_kept)
+            self.assertEqual(res_kept.file_path, "/home/server/Documents/script.sh")
+            self.assertTrue(mock_thread.called)
 
 
 if __name__ == "__main__":

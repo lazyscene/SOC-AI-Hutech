@@ -347,7 +347,11 @@ def _recompute_case_stats() -> None:
     )
 
 
-def evaluate_and_escalate_severity(case: Dict[str, Any], extra_reason: Optional[str] = None) -> str:
+def evaluate_and_escalate_severity(
+    case: Dict[str, Any],
+    extra_reason: Optional[str] = None,
+    allow_downgrade: bool = False,
+) -> str:
     """Tự động tính và nâng mức độ nghiêm trọng của Case kèm ghi nhận lý do."""
     current = str(case.get("severity", "LOW")).upper()
     current_rank = SEVERITY_RANK.get(current, 1)
@@ -383,6 +387,12 @@ def evaluate_and_escalate_severity(case: Dict[str, Any], extra_reason: Optional[
         reason_msg = extra_reason or auto_reason
         if reason_msg and reason_msg not in reasons:
             reasons.append(f"[{_format_ts(time.time())}] {current} -> {target}: {reason_msg}")
+    elif allow_downgrade and SEVERITY_RANK.get(candidate, 1) < current_rank:
+        target = candidate
+        case["severity"] = target
+        downgrade_msg = f"[{_format_ts(time.time())}] {current} -> {target}: Cập nhật lại mức độ sau Replay AI (verdict={verdict}, level={max_level})"
+        if downgrade_msg not in reasons:
+            reasons.append(downgrade_msg)
     elif extra_reason and extra_reason not in reasons:
         reasons.append(f"[{_format_ts(time.time())}] Giữ mức {current}: {extra_reason}")
 
@@ -973,6 +983,7 @@ def finalize_case_analysis(
     summary_text: str = "",
     has_blocked_ip: bool = False,
     endpoint_response: Optional[str] = None,
+    reset_verdict_history: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Cập nhật kết quả phân tích SLM vào Case theo quy tắc Worst-Verdict và tự liên kết Kill-Chain."""
     with _CASE_LOCK:
@@ -987,7 +998,10 @@ def finalize_case_analysis(
         case["updated_at"] = _format_ts(now_ts)
 
         norm_verdict = str(verdict or "UNKNOWN").strip().upper()
-        case.setdefault("verdict_history", []).append(norm_verdict)
+        if reset_verdict_history:
+            case["verdict_history"] = [norm_verdict]
+        else:
+            case.setdefault("verdict_history", []).append(norm_verdict)
         case["verdict"] = compute_worst_verdict(case["verdict_history"])
 
         if mitre_tags:
@@ -1013,7 +1027,7 @@ def finalize_case_analysis(
         if endpoint_response and endpoint_response not in actions:
             actions.append(endpoint_response)
 
-        evaluate_and_escalate_severity(case)
+        evaluate_and_escalate_severity(case, allow_downgrade=reset_verdict_history)
         correlate_cross_domain_cases(now_ts)
         from core.contingency_room import sync_case_decisions
 

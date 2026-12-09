@@ -28,7 +28,8 @@ last_alert_time = {}
 IGNORED_FIM_PATHS = [
     "w32time\\securetimelimits",
     "/tmp/gdk-pixbuf-glycin-tmp.",
-    ".local/share/gvfs-metadata/"
+    ".local/share/gvfs-metadata/",
+    "/.cache/",
 ]
 
 _WAZUH_WIN_AR_PARENT_RE = re.compile(

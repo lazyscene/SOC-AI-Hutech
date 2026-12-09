@@ -411,5 +411,54 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
             self.assertIn(cls_name, css_text)
 
 
+    def test_cases_page_has_date_grouping_and_filters(self):
+        try:
+            from web.routes import _render_index_html_with_asset_versions
+        except ImportError:
+            fake_fastapi = types.ModuleType("fastapi")
+
+            class _FakeRouter:
+                def _dec(self, *args, **kwargs):
+                    return lambda fn: fn
+
+                get = post = patch = delete = _dec
+
+            fake_fastapi.APIRouter = _FakeRouter
+            fake_fastapi.Body = lambda default=None: default
+            fake_resp = types.ModuleType("fastapi.responses")
+            fake_resp.HTMLResponse = object
+            with patch.dict(sys.modules, {"fastapi": fake_fastapi, "fastapi.responses": fake_resp}):
+                from web.routes import _render_index_html_with_asset_versions
+
+        html = _render_index_html_with_asset_versions()
+        for required_id in (
+            'id="case-filter-date"',
+            'id="case-filter-date-custom"',
+            'id="btn-toggle-all-case-dates"',
+        ):
+            self.assertIn(required_id, html)
+
+        css_path = os.path.join(AGENT_DIR, "web", "static", "css", "iris-theme.css")
+        with open(css_path, "r", encoding="utf-8") as fh:
+            css_text = fh.read()
+        self.assertIn(".case-date-group-row", css_text)
+
+        store_path = os.path.join(AGENT_DIR, "web", "static", "js", "core", "store.js")
+        with open(store_path, "r", encoding="utf-8") as fh:
+            store_js = fh.read()
+        self.assertIn("caseDateGroupToggles", store_js)
+
+        cases_js_path = os.path.join(AGENT_DIR, "web", "static", "js", "modules", "cases.js")
+        with open(cases_js_path, "r", encoding="utf-8") as fh:
+            cases_js = fh.read()
+        for symbol in (
+            "_toVnDateParts",
+            "_getCaseActivityTs",
+            "onCaseDateFilterChange",
+            "toggleCaseDateGroup",
+            "toggleAllCaseDateGroups",
+        ):
+            self.assertIn(symbol, cases_js)
+
 if __name__ == "__main__":
     unittest.main()

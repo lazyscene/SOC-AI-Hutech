@@ -4,6 +4,202 @@ import json
 
 MITRE_KB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "mitre_attack_kb.json")
 
+_VERDICT_TOKEN_PATTERN = (
+    r"TRUE[\s\-]*POSITIVE|FALSE[\s\-]*POSITIVE|CẢNH\s*BÁO\s*GIẢ|CANH\s*BAO\s*GIA|"
+    r"SUSPICIOUS|NGHI\s*VẤN|NGHI\s*VAN|ĐÁNG\s*NGỜ|DANG\s*NGO|"
+    r"UNKNOWN|CHƯA\s*XÁC\s*ĐỊNH|CHUA\s*XAC\s*DINH|UNDETERMINED"
+)
+
+_VERDICT_KEY_PATTERN = (
+    r"(?:ph[aáàảãạâấầẩẫậ]n\s*quy[eêếềểễệ]t|quy[eêếềểễệ]t\s*[đd][iị]nh|"
+    r"ph[aáàảãạâấầẩẫậ]n\s*lo[aạ]i|k[eêếềểễệ]t\s*lu[aậ]n|"
+    r"final\s*verdict|overall\s*verdict|case\s*verdict|verdict)"
+)
+
+_EXPLICIT_KV_RE = re.compile(
+    rf"^[\s\-\*\+•│\|#>0-9\._`]*{_VERDICT_KEY_PATTERN}[\s\*\_`]*(?:[:：]|\s+[-–—]\s+)\s*"
+    rf"(?:[\*\_`\[\(\s\"']*(?:(?:đây|day)\s+l[aà]\s+|l[aà]\s+|x[aá]c\s*nh[aậ]n\s+(?:l[aà]\s+)?)?)?"
+    rf"[\*\_`\[\(\s\"']*({_VERDICT_TOKEN_PATTERN})\b",
+    re.IGNORECASE,
+)
+_KEY_CELL_RE = re.compile(rf"^{_VERDICT_KEY_PATTERN}\s*[:：]?$", re.IGNORECASE)
+_HISTORY_TABLE_RE = re.compile(r"(?:l[iị]ch\s*s[uử]|history|previous|timeline|th[oờ]i\s*gian|\btime\b)", re.IGNORECASE)
+_CELL_VERDICT_RE = re.compile(rf"^[\[\(\s\*\_`\"']*({_VERDICT_TOKEN_PATTERN})\b", re.IGNORECASE)
+_CONCL_HEADING_RE = re.compile(
+    r"^[\s#\*\_`0-9\.\-│]*(?:k[eêếềểễệ]t\s*lu[aậ]n(?:\s*cu[oố]i\s*c[uù]ng|\s*ch[ií]nh\s*th[uứ]c)?|"
+    r"ph[aáàảãạâấầẩẫậ]n\s*quy[eêếềểễệ]t|final\s*verdict|verdict)\s*[:：]?[\s\*\_`]*$",
+    re.IGNORECASE,
+)
+_RUBRIC_OR_HISTORY_LINE_RE = re.compile(
+    r"(?:ti[eê]u\s*ch[ií]|rubric|constraint\s*\d|previous\s*(?:history|incident|alert|case|event|true|false)|"
+    r"history\s*memory|incident\s*history|case\s*memory|l[iị]ch\s*s[uử]\s*(?:incident|c[aả]nh\s*b[aá]o|s[uự]\s*c[oố])|"
+    r"(?:true|false)\s*positive\s*criteria|n[eế]u\s+.*(?:true|false)\s*positive|"
+    r"^\s*[\*\-•]\s*(?:true\s*positive|false\s*positive|suspicious|unknown)\s*:\s*(?:ch[iỉ]|threat\s*intel|fim|c[aả]nh\s*b[aá]o|khi|suspicious|requires))",
+    re.IGNORECASE,
+)
+
+
+def _normalize_verdict_label(raw: str) -> str:
+    """Chuẩn hóa token phán quyết về một trong 4 nhãn chuẩn SOC."""
+    upper = re.sub(r"\s+", " ", (raw or "").upper().replace("-", " ")).strip()
+    if "TRUE POSITIVE" in upper:
+        return "TRUE POSITIVE"
+    if "FALSE POSITIVE" in upper or "CẢNH BÁO GIẢ" in upper or "CANH BAO GIA" in upper:
+        return "FALSE POSITIVE"
+    if "SUSPICIOUS" in upper or "NGHI VẤN" in upper or "NGHI VAN" in upper or "ĐÁNG NGỜ" in upper or "DANG NGO" in upper:
+        return "SUSPICIOUS"
+    if "UNKNOWN" in upper or "CHƯA XÁC ĐỊNH" in upper or "CHUA XAC DINH" in upper or "UNDETERMINED" in upper:
+        return "UNKNOWN"
+    return ""
+
+
+def _strip_md_inline(text: str) -> str:
+    """Loại bỏ ký tự nhấn mạnh Markdown (*, _, `, ~) ở biên chuỗi."""
+    return re.sub(r"[*_`~]+", "", text or "").strip()
+
+
+def _split_md_table_row(line: str):
+    """Tách 1 dòng bảng Markdown phân cách bằng `|` thành danh sách ô đã làm sạch."""
+    s = (line or "").strip()
+    if "|" not in s:
+        return None
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    cells = [_strip_md_inline(c) for c in s.split("|")]
+    return cells if len(cells) >= 2 else None
+
+
+def _is_md_separator_row(line: str) -> bool:
+    """Kiểm tra dòng phân cách header/data dạng `|---|---|` trong bảng Markdown."""
+    cells = _split_md_table_row(line)
+    if not cells:
+        return False
+    non_empty = [c.strip() for c in cells if c.strip()]
+    return bool(non_empty) and all(bool(re.fullmatch(r":?-{2,}:?", c)) for c in non_empty) and any("-" in c for c in non_empty)
+
+
+def _collect_structured_verdict_candidates(lines: list) -> list:
+    """Thu thập ứng viên phán quyết từ dòng Key: Value, bảng Markdown, và mục sau tiêu đề Kết luận."""
+    candidates = []
+
+    # 3A. Dòng khai báo tường minh ở đầu dòng (Key: Verdict)
+    for idx, raw_line in enumerate(lines):
+        m = _EXPLICIT_KV_RE.match(raw_line.strip())
+        if m:
+            lbl = _normalize_verdict_label(m.group(1))
+            if lbl:
+                candidates.append((idx, 2, lbl))
+
+    # 3B. Bảng Markdown (ngang header+separator+data và dọc 2 cột Key|Value), bỏ qua bảng lịch sử
+    i = 0
+    while i < len(lines):
+        row = _split_md_table_row(lines[i])
+        if row:
+            prev_ctx = " ".join(lines[max(0, i - 3):i])
+            is_hist_table = bool(_HISTORY_TABLE_RE.search(prev_ctx)) or any(
+                _HISTORY_TABLE_RE.search(cell) for cell in row
+            )
+            if i + 2 < len(lines) and _is_md_separator_row(lines[i + 1]):
+                v_cols = [c_idx for c_idx, cell in enumerate(row) if _KEY_CELL_RE.match(cell)]
+                j = i + 2
+                while j < len(lines):
+                    drow = _split_md_table_row(lines[j])
+                    if not drow:
+                        break
+                    if not is_hist_table:
+                        for c_idx in v_cols:
+                            if c_idx < len(drow):
+                                cm = _CELL_VERDICT_RE.match(drow[c_idx])
+                                if cm:
+                                    lbl = _normalize_verdict_label(cm.group(1))
+                                    if lbl:
+                                        candidates.append((j, 2, lbl))
+                    j += 1
+                i = j
+                continue
+            if not is_hist_table and _KEY_CELL_RE.match(row[0]) and not _is_md_separator_row(lines[i]):
+                cm = _CELL_VERDICT_RE.match(row[1])
+                if cm:
+                    lbl = _normalize_verdict_label(cm.group(1))
+                    if lbl:
+                        candidates.append((i, 2, lbl))
+        i += 1
+
+    # 3C. Nhãn đứng độc lập 1-2 dòng ngay sau tiêu đề Kết luận / Phán quyết
+    for idx, raw_line in enumerate(lines):
+        if _CONCL_HEADING_RE.match(raw_line.strip()):
+            checked = 0
+            for j in range(idx + 1, min(len(lines), idx + 5)):
+                nxt = _strip_md_inline(lines[j]).strip(" -*•│")
+                if not nxt:
+                    continue
+                checked += 1
+                cm = _CELL_VERDICT_RE.match(nxt)
+                if cm:
+                    lbl = _normalize_verdict_label(cm.group(1))
+                    if lbl:
+                        candidates.append((j, 1, lbl))
+                    break
+                if checked >= 2:
+                    break
+
+    return candidates
+
+
+def _extract_prose_verdict(work_text: str, lines: list) -> str:
+    """Fallback khi văn bản không có dòng/bảng kết luận có cấu trúc, loại bỏ Rubric/History/phủ định."""
+    kept_lines = [ln for ln in lines if not _RUBRIC_OR_HISTORY_LINE_RE.search(ln)]
+    clean_text = "\n".join(kept_lines)
+
+    negation_patterns = [
+        r"kh[oô]ng\s*[đd][uủ]\s*(?:b[aằ]ng\s*ch[uứ]ng|c[aă]n\s*c[uứ]|d[uữ]\s*li[eệ]u|[đd]i[eề]u\s*ki[eệ]n)[^.\n]{0,50}(?:true\s*positive|false\s*positive|suspicious)",
+        r"ch[uư]a\s*[đd][uủ]\s*(?:b[aằ]ng\s*ch[uứ]ng|c[aă]n\s*c[uứ]|d[uữ]\s*li[eệ]u|[đd]i[eề]u\s*ki[eệ]n)[^.\n]{0,50}(?:true\s*positive|false\s*positive|suspicious)",
+        r"(?:tuy[eệ]t\s*[đd][oố]i\s*)?kh[oô]ng\s*(?:[đd][uư][oợ]c\s*)?(?:suy\s*di[eễ]n|k[eêế]t\s*lu[aậ]n|x[aá]c\s*nh[aậ]n|ph[aáâầ]n\s*lo[aạ]i|g[aá]n|coi)[^.\n]{0,35}(?:true\s*positive|false\s*positive|suspicious)",
+        r"kh[oô]ng\s*ph[aả]i\s*(?:l[aà]\s*)?(?:true|false)\s*positive",
+        r"not\s*(?:a\s*)?(?:true|false)\s*positive",
+        r"kh[oô]ng\s*ph[aả]i\s*c[aả]nh\s*b[aá]o\s*gi[aả]",
+        r"upgrade\s*(?:t[uừ]|from)\s*unknown\s*(?:→|->|to)\s*true\s*positive",
+        r"(?:cannot|unable\s+to)\s+confirm[^.\n]{0,35}true\s*positive",
+        r"(?:true\s*positive|false\s*positive|suspicious|unknown)\s*[:\-]?\s*[❌✗]",
+    ]
+    for pattern in negation_patterns:
+        clean_text = re.sub(pattern, "", clean_text, flags=re.IGNORECASE)
+
+    prose_clean = re.sub(
+        r"(?:hash|ti\b|threat\s*intel(?:ligence)?|virustotal|vt\b|misp|ip\s*(?:ngu[oồ]n|[đd][ií]ch)?)[^.\n,:;]{0,30}\b(?:unknown|suspicious)\b",
+        "",
+        clean_text,
+        flags=re.IGNORECASE,
+    )
+
+    assert_matches = list(
+        re.finditer(
+            rf"(?:(?:đây|day)\s+l[aà]|[đd][aá]nh\s*gi[aá]|classify\s+as|classified\s+as|"
+            rf"x[aá]c\s*[đd][iị]nh\s*(?:l[aà])?|tr[aạ]ng\s*th[aá]i[^.\n]{{0,20}})\s*[\*\_`]*({_VERDICT_TOKEN_PATTERN})\b",
+            prose_clean,
+            re.IGNORECASE,
+        )
+    )
+    if assert_matches:
+        lbl = _normalize_verdict_label(assert_matches[-1].group(1))
+        if lbl:
+            return lbl
+
+    # Thinking Process bị cắt cụt chưa tới phần Kết luận -> an toàn trả về UNKNOWN
+    if work_text.lstrip().startswith("Thinking Process:"):
+        return "UNKNOWN"
+
+    prose_matches = list(re.finditer(rf"\b({_VERDICT_TOKEN_PATTERN})\b", prose_clean, re.IGNORECASE))
+    if prose_matches:
+        lbl = _normalize_verdict_label(prose_matches[-1].group(1))
+        if lbl:
+            return lbl
+
+    return ""
+
+
 def parse_verdict(text: str, has_blocked_ip: bool = False, is_fim: bool = False, ti_summary: str = "", primary_hash: str = "") -> str:
     """
     Bóc tách phán quyết chuẩn xác 100% hỗ trợ 4 trạng thái:
@@ -28,63 +224,20 @@ def parse_verdict(text: str, has_blocked_ip: bool = False, is_fim: bool = False,
     if "MALICIOUS (ATTACKER)" in ti_upper or "VERDICT: MALICIOUS" in ti_upper:
         return "TRUE POSITIVE"
 
-    # 2. Loại bỏ triệt để các cụm phủ định tiếng Việt & template trước khi quét
+    # 2-5. Trích xuất phán quyết có cấu trúc (Key: Value, bảng Markdown, mục Kết luận) trước,
+    # sau đó mới fallback sang văn xuôi đã lọc rubric/history/phủ định.
     if text:
-        clean_text = text
-        negation_patterns = [
-            r'\[true\s*positive\s*\|\s*false\s*positive[^\]]*\]',
-            r'kh[oô]ng\s*ph[aả]i\s*(?:l[aà]\s*)?false\s*positive',
-            r'not\s*(?:a\s*)?false\s*positive',
-            r'kh[oô]ng\s*ph[aả]i\s*c[aả]nh\s*b[aá]o\s*gi[aả]',
-            r'kh[oô]ng\s*ph[aả]i\s*(?:l[aà]\s*)?true\s*positive',
-            r'not\s*(?:a\s*)?true\s*positive',
-            r'true\s*positive\s*[❌✗]',
-            r'false\s*positive\s*[❌✗]',
-            r'suspicious\s*[❌✗]',
-            r'unknown\s*[❌✗]'
-        ]
-        for pattern in negation_patterns:
-            clean_text = re.sub(pattern, '', clean_text, flags=re.IGNORECASE)
+        work_text = re.sub(r"\[true\s*positive\s*\|\s*false\s*positive[^\]]*\]", "", text, flags=re.IGNORECASE)
+        lines = work_text.split("\n")
 
-        # 3. Quét ngược từ dưới lên (bottom-up) tìm dòng quyết định chính thức ở phần Kết luận cuối
-        lines = clean_text.split("\n")
-        for line in reversed(lines):
-            line_clean = line.strip()
-            if re.search(r'(?:quyết\s*định|ph[aáâầ]n\s*quy[eêế]t|phân\s*loại|verdict|kết\s*luận)\s*[:\-\|]*', line_clean, re.IGNORECASE):
-                line_upper = line_clean.upper()
-                if "TRUE POSITIVE" in line_upper or "TRUE-POSITIVE" in line_upper:
-                    return "TRUE POSITIVE"
-                if "FALSE POSITIVE" in line_upper or "FALSE-POSITIVE" in line_upper or "CẢNH BÁO GIẢ" in line_upper:
-                    return "FALSE POSITIVE"
-                if "SUSPICIOUS" in line_upper or "NGHI VẤN" in line_upper or "ĐÁNG NGỜ" in line_upper:
-                    return "SUSPICIOUS"
-                if "UNKNOWN" in line_upper or "CHƯA XÁC ĐỊNH" in line_upper or "UNDETERMINED" in line_upper:
-                    return "UNKNOWN"
+        candidates = _collect_structured_verdict_candidates(lines)
+        if candidates:
+            best = max(candidates, key=lambda c: (c[1], c[0]))
+            return best[2]
 
-        # 4. Tìm qua biểu thức chính quy sau các tiêu đề kết luận
-        matches = list(re.finditer(r'(?:ph[aáâầ]n\s*quy[eêế]t|phân\s*loại|verdict|kết\s*luận|quyết\s*định)\D{0,25}(true\s*positive|false\s*positive|suspicious|unknown)', clean_text, re.IGNORECASE))
-        if matches:
-            matched = matches[-1].group(1).upper().replace("-", " ").strip()
-            if "TRUE POSITIVE" in matched:
-                return "TRUE POSITIVE"
-            if "FALSE POSITIVE" in matched:
-                return "FALSE POSITIVE"
-            if "SUSPICIOUS" in matched:
-                return "SUSPICIOUS"
-            if "UNKNOWN" in matched:
-                return "UNKNOWN"
-
-        clean_upper = clean_text.upper()
-
-        # 5. Kiểm tra các nhãn chuẩn trong văn bản đã lọc phủ định
-        if "TRUE POSITIVE" in clean_upper or "TRUE-POSITIVE" in clean_upper:
-            return "TRUE POSITIVE"
-        if "SUSPICIOUS" in clean_upper or "NGHI VẤN" in clean_upper or "ĐÁNG NGỜ" in clean_upper:
-            return "SUSPICIOUS"
-        if "UNKNOWN" in clean_upper or "CHƯA XÁC ĐỊNH" in clean_upper:
-            return "UNKNOWN"
-        if "FALSE POSITIVE" in clean_upper or "FALSE-POSITIVE" in clean_upper or "CẢNH BÁO GIẢ" in clean_upper:
-            return "FALSE POSITIVE"
+        prose_verdict = _extract_prose_verdict(work_text, lines)
+        if prose_verdict:
+            return prose_verdict
 
     # 6. Đối chiếu kết quả Threat Intelligence thực tế
     if "VERDICT: SUSPICIOUS" in ti_upper or "SUSPICIOUS / ATTACKER" in ti_upper:

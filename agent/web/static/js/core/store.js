@@ -24,6 +24,7 @@ let casePage = 1;
 let casePageSize = 25;
 let showParentIncidentsBar = false;
 const caseNoteDrafts = {};
+const caseDateGroupToggles = {};
 
 // Alerts cache & drill-down state
 let selectedAlertId = '';

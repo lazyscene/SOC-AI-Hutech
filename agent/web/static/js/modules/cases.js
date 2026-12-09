@@ -42,8 +42,109 @@ function toggleParentIncidentsBar() {
     renderCasesFromCache(true);
 }
 
+const CASE_VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+const CASE_VN_DOW_LABELS = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+let lastRenderedCaseDateGroups = [];
+
+function _toVnDateParts(tsSec) {
+    const num = Number(tsSec || 0);
+    if (!Number.isFinite(num) || num <= 0) {
+        return { key: 'unknown', dmy: '', dm: '', hms: '', dow: '' };
+    }
+    const d = new Date(num * 1000 + CASE_VN_OFFSET_MS);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mm = String(d.getUTCMinutes()).padStart(2, '0');
+    const ss = String(d.getUTCSeconds()).padStart(2, '0');
+    return {
+        key: `${y}-${m}-${day}`,
+        dmy: `${day}/${m}/${y}`,
+        dm: `${day}/${m}`,
+        hms: `${hh}:${mm}:${ss}`,
+        dow: CASE_VN_DOW_LABELS[d.getUTCDay()] || '',
+    };
+}
+
+function _getCaseActivityTs(c) {
+    return Number((c && (c.last_alert_ts || c.created_at_ts)) || 0);
+}
+
+function _extractCaseNum(idStr) {
+    const m = String(idStr || '').match(/(\d+)$/);
+    return m ? parseInt(m[1], 10) : 0;
+}
+
+function _formatCaseDateHeader(dateKey, todayKey, yesterdayKey) {
+    if (!dateKey || dateKey === 'unknown') {
+        return { primary: 'Không rõ ngày', sub: '', isToday: false };
+    }
+    const parts = dateKey.split('-');
+    const y = Number(parts[0] || 0);
+    const m = Number(parts[1] || 1);
+    const d = Number(parts[2] || 1);
+    const dmy = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+    if (dateKey === todayKey) {
+        return { primary: 'Hôm nay', sub: dmy, isToday: true };
+    }
+    if (dateKey === yesterdayKey) {
+        return { primary: 'Hôm qua', sub: dmy, isToday: false };
+    }
+    const dowIdx = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    return { primary: CASE_VN_DOW_LABELS[dowIdx] || dmy, sub: dmy, isToday: false };
+}
+
 function onCaseFilterChange() {
     casePage = 1;
+    renderCasesFromCache(true);
+}
+
+function onCaseDateFilterChange(val) {
+    const customInput = document.getElementById('case-filter-date-custom');
+    if (customInput) {
+        if (val === 'CUSTOM') {
+            customInput.classList.remove('hidden');
+            if (!customInput.value) {
+                customInput.value = _toVnDateParts(Date.now() / 1000).key;
+            }
+        } else {
+            customInput.classList.add('hidden');
+        }
+    }
+    casePage = 1;
+    renderCasesFromCache(true);
+}
+
+function toggleCaseDateGroup(dateKey, currentExpanded) {
+    if (!dateKey) return;
+    caseDateGroupToggles[dateKey] = !currentExpanded;
+    renderCasesFromCache(true);
+}
+
+function toggleAllCaseDateGroups() {
+    if (!Array.isArray(lastRenderedCaseDateGroups) || lastRenderedCaseDateGroups.length === 0) return;
+    const nowSec = Date.now() / 1000;
+    const todayKey = _toVnDateParts(nowSec).key;
+    const yesterdayKey = _toVnDateParts(nowSec - 86400).key;
+    const hasCollapsed = lastRenderedCaseDateGroups.some(g => !g.expanded);
+
+    if (hasCollapsed) {
+        lastRenderedCaseDateGroups.forEach(g => {
+            caseDateGroupToggles[g.key] = true;
+        });
+    } else {
+        const hasOlderThanRecent = lastRenderedCaseDateGroups.some(
+            g => g.key !== todayKey && g.key !== yesterdayKey
+        );
+        lastRenderedCaseDateGroups.forEach(g => {
+            if (hasOlderThanRecent) {
+                caseDateGroupToggles[g.key] = (g.key === todayKey || g.key === yesterdayKey);
+            } else {
+                caseDateGroupToggles[g.key] = false;
+            }
+        });
+    }
     renderCasesFromCache(true);
 }
 
@@ -370,18 +471,29 @@ function renderCasesList(cases, parentIncidents, force = false) {
     const statusFilter = (document.getElementById('case-filter-status')?.value || '').toUpperCase();
     const severityFilter = (document.getElementById('case-filter-severity')?.value || '').toUpperCase();
     const domainFilter = (document.getElementById('case-filter-domain')?.value || '').toUpperCase();
+    const dateFilter = (document.getElementById('case-filter-date')?.value || '').toUpperCase();
+    const customDate = (document.getElementById('case-filter-date-custom')?.value || '').trim();
     const searchQuery = (document.getElementById('case-search')?.value || '').trim().toLowerCase();
+
+    const nowSec = Date.now() / 1000;
+    const todayKey = _toVnDateParts(nowSec).key;
+    const yesterdayKey = _toVnDateParts(nowSec - 86400).key;
+    const sevenDaysAgoKey = _toVnDateParts(nowSec - 6 * 86400).key;
 
     const signature = JSON.stringify({
         st: statusFilter,
         sv: severityFilter,
         dm: domainFilter,
+        df: dateFilter,
+        dc: customDate,
+        tk: todayKey,
+        gt: caseDateGroupToggles,
         sq: searchQuery,
         pg: casePage,
         ps: casePageSize,
         piOpen: showParentIncidentsBar,
         pis: parentIncidents.map(p => `${p.id}:${p.updated_at}:${p.severity}:${(p.combined_timeline || []).length}`),
-        cs: cases.map(c => `${c.id}:${c.status}:${c.verdict}:${c.severity}:${c.alert_count}:${c.slm_calls}:${c.updated_at}:${c.parent_incident_id || ''}:${Boolean(c.analyst_note)}`)
+        cs: cases.map(c => `${c.id}:${c.status}:${c.verdict}:${c.severity}:${c.alert_count}:${c.slm_calls}:${c.updated_at}:${c.last_alert_ts || ''}:${c.parent_incident_id || ''}:${Boolean(c.analyst_note)}`)
     });
     if (!force && signature === lastCasesRenderSignature) return;
     const casesListEl = document.getElementById('cases-list-view') || document.getElementById('case-panel');
@@ -439,6 +551,13 @@ function renderCasesList(cases, parentIncidents, force = false) {
         if (statusFilter && String(c.status || '').toUpperCase() !== statusFilter) return false;
         if (severityFilter && String(c.severity || '').toUpperCase() !== severityFilter) return false;
         if (domainFilter && String(c.domain || '').toUpperCase() !== domainFilter) return false;
+        if (dateFilter) {
+            const actKey = _toVnDateParts(_getCaseActivityTs(c)).key;
+            if (dateFilter === 'TODAY' && actKey !== todayKey) return false;
+            if (dateFilter === 'YESTERDAY' && actKey !== yesterdayKey) return false;
+            if (dateFilter === 'LAST_7D' && (actKey === 'unknown' || actKey < sevenDaysAgoKey)) return false;
+            if (dateFilter === 'CUSTOM' && customDate && actKey !== customDate) return false;
+        }
         if (searchQuery) {
             const hay = [
                 c.id, c.title, c.src_ip, c.agent_id, c.agent_name,
@@ -449,63 +568,167 @@ function renderCasesList(cases, parentIncidents, force = false) {
         return true;
     });
 
+    filtered.sort((a, b) => {
+        const diff = _getCaseActivityTs(b) - _getCaseActivityTs(a);
+        if (diff !== 0) return diff;
+        return _extractCaseNum(b.id) - _extractCaseNum(a.id);
+    });
+
+    const dayTotals = Object.create(null);
+    filtered.forEach(c => {
+        const key = _toVnDateParts(_getCaseActivityTs(c)).key;
+        if (!dayTotals[key]) dayTotals[key] = { total: 0, open: 0, critical: 0 };
+        dayTotals[key].total += 1;
+        if (String(c.status || '').toUpperCase() !== 'CLOSED') dayTotals[key].open += 1;
+        if (String(c.severity || '').toUpperCase() === 'CRITICAL') dayTotals[key].critical += 1;
+    });
+
     const totalFiltered = filtered.length;
     const totalPages = Math.max(1, Math.ceil(totalFiltered / casePageSize));
     if (casePage > totalPages) casePage = totalPages;
     const startIdx = (casePage - 1) * casePageSize;
     const paged = filtered.slice(startIdx, startIdx + casePageSize);
 
+    const pagedGroups = [];
+    const pagedGroupMap = Object.create(null);
+    paged.forEach(c => {
+        const key = _toVnDateParts(_getCaseActivityTs(c)).key;
+        if (!pagedGroupMap[key]) {
+            pagedGroupMap[key] = { key, items: [] };
+            pagedGroups.push(pagedGroupMap[key]);
+        }
+        pagedGroupMap[key].items.push(c);
+    });
+
+    const hasTodayOrYesterdayOnPage = pagedGroups.some(g => g.key === todayKey || g.key === yesterdayKey);
+    const forceExpandByFilter = Boolean(searchQuery) || ['TODAY', 'YESTERDAY', 'CUSTOM'].includes(dateFilter);
+    const groupStates = pagedGroups.map((g, idx) => {
+        const defaultExpanded = forceExpandByFilter
+            || g.key === todayKey
+            || g.key === yesterdayKey
+            || (casePage === 1 && !hasTodayOrYesterdayOnPage && idx === 0);
+        const expanded = Object.prototype.hasOwnProperty.call(caseDateGroupToggles, g.key)
+            ? Boolean(caseDateGroupToggles[g.key])
+            : defaultExpanded;
+        return { key: g.key, items: g.items, expanded };
+    });
+    lastRenderedCaseDateGroups = groupStates.map(g => ({ key: g.key, expanded: g.expanded }));
+
+    const toggleAllBtn = document.getElementById('btn-toggle-all-case-dates');
+    if (toggleAllBtn) {
+        const anyCollapsed = groupStates.some(g => !g.expanded);
+        toggleAllBtn.disabled = groupStates.length === 0;
+        toggleAllBtn.innerHTML = anyCollapsed
+            ? `${renderIcon('chevrons-up-down', 'w-3.5 h-3.5')}<span>Mở hết ngày</span>`
+            : `${renderIcon('chevrons-down-up', 'w-3.5 h-3.5')}<span>Thu gọn ngày cũ</span>`;
+    }
+
     const tbody = document.getElementById('cases-table-body');
     if (tbody) {
         const scrollWrap = tbody.closest('.overflow-x-auto, .overflow-auto, .overflow-y-auto');
         preserveScrollTop(scrollWrap, () => {
-            if (paged.length === 0) {
+            if (groupStates.length === 0) {
                 tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-10 text-center text-muted-foreground">Không có hồ sơ Case nào khớp bộ lọc.</td></tr>';
             } else {
-                tbody.innerHTML = paged.map(c => {
-                    const statusBadge = c.status === 'CLOSED'
-                        ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-muted text-muted-foreground border border-border">Closed</span>'
-                        : '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">Open</span>';
-                    const domainChip = c.domain === 'NETWORK'
-                        ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25">NET</span>'
-                        : '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/25">EP</span>';
-                    const targetText = c.domain === 'NETWORK'
-                        ? `${escapeHtml(c.src_ip || 'unknown')} -> ${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')}`
-                        : `Agent ${escapeHtml(c.agent_id || '000')} (${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')})`;
-                    const alertCountNum = Number(c.alert_count || (c.incident_alerts || []).length || 0);
-                    const parentTag = c.parent_incident_id
-                        ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">${renderIcon('link-2', 'w-2.5 h-2.5')}${escapeHtml(c.parent_incident_id)}</span>`
+                tbody.innerHTML = groupStates.map(grp => {
+                    const hdr = _formatCaseDateHeader(grp.key, todayKey, yesterdayKey);
+                    const totals = dayTotals[grp.key] || { total: grp.items.length, open: 0, critical: 0 };
+                    const countLabel = grp.items.length < totals.total
+                        ? `hiển thị ${grp.items.length}/${totals.total} Cases`
+                        : `${totals.total} Case${totals.total > 1 ? 's' : ''}`;
+                    const openBadge = totals.open > 0
+                        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">${totals.open} Open</span>`
+                        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono text-muted-foreground bg-muted/60 border border-border">0 Open</span>`;
+                    const critBadge = totals.critical > 0
+                        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">${totals.critical} Critical</span>`
                         : '';
-                    const noteTag = c.analyst_note
-                        ? `<span title="Có ghi chú Analyst" class="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-300">${renderIcon('file-text', 'w-3 h-3')}</span>`
+                    const todayTag = hdr.isToday
+                        ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">LIVE</span>`
                         : '';
 
-                    return `
-                        <tr onclick="openCaseDetail('${escapeHtml(c.id)}', 'summary')">
-                            <td class="min-w-[260px]">
-                                <div class="flex items-center gap-2">
-                                    <span class="font-mono font-semibold text-foreground">${escapeHtml(c.id)}</span>
-                                    ${domainChip}
-                                    ${parentTag}
-                                    ${noteTag}
+                    const headerRowHtml = `
+                        <tr class="case-date-group-row${hdr.isToday ? ' is-today' : ''}" onclick="toggleCaseDateGroup('${escapeHtml(grp.key)}', ${grp.expanded ? 'true' : 'false'})" title="${grp.expanded ? 'Bấm để thu gọn ngày này' : 'Bấm để mở danh sách Case của ngày này'}">
+                            <td colspan="7">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                                        ${renderIcon(grp.expanded ? 'chevron-down' : 'chevron-right', 'w-4 h-4 text-muted-foreground')}
+                                        ${renderIcon('calendar', hdr.isToday ? 'w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400' : 'w-3.5 h-3.5 text-muted-foreground')}
+                                        <span class="text-xs font-semibold text-foreground">${escapeHtml(hdr.primary)}</span>
+                                        ${hdr.sub && hdr.sub !== hdr.primary ? `<span class="font-mono text-[11px] text-muted-foreground">${escapeHtml(hdr.sub)}</span>` : ''}
+                                        ${todayTag}
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-card text-foreground border border-border">${escapeHtml(countLabel)}</span>
+                                        ${openBadge}
+                                        ${critBadge}
+                                    </div>
+                                    <span class="text-[11px] text-muted-foreground">${grp.expanded ? 'Thu gọn' : 'Mở rộng'}</span>
                                 </div>
-                                <div class="text-xs text-foreground/90 font-medium mt-0.5 line-clamp-1">${escapeHtml(c.title || '')}</div>
                             </td>
-                            <td class="whitespace-nowrap">
-                                <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${getSeverityChipClass(c.severity)}">${escapeHtml(c.severity || 'LOW')}</span>
-                            </td>
-                            <td class="whitespace-nowrap">${statusBadge}</td>
-                            <td class="whitespace-nowrap">
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(c.verdict)}">${escapeHtml(c.verdict || 'UNKNOWN')}</span>
-                            </td>
-                            <td class="whitespace-nowrap font-mono text-foreground">
-                                <span class="font-semibold">${alertCountNum}</span>
-                                <span class="text-muted-foreground text-[11px]"> · SLM ${Number(c.slm_calls || 0)}</span>
-                            </td>
-                            <td class="font-mono text-[11px] text-muted-foreground max-w-[240px] truncate" title="${targetText}">${targetText}</td>
-                            <td class="whitespace-nowrap font-mono text-[11px] text-muted-foreground">${escapeHtml(c.updated_at || c.created_at || '')}</td>
                         </tr>
                     `;
+
+                    if (!grp.expanded) {
+                        return headerRowHtml;
+                    }
+
+                    const caseRowsHtml = grp.items.map(c => {
+                        const statusBadge = c.status === 'CLOSED'
+                            ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-muted text-muted-foreground border border-border">Closed</span>'
+                            : '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">Open</span>';
+                        const domainChip = c.domain === 'NETWORK'
+                            ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25">NET</span>'
+                            : '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/25">EP</span>';
+                        const targetText = c.domain === 'NETWORK'
+                            ? `${escapeHtml(c.src_ip || 'unknown')} -> ${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')}`
+                            : `Agent ${escapeHtml(c.agent_id || '000')} (${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')})`;
+                        const alertCountNum = Number(c.alert_count || (c.incident_alerts || []).length || 0);
+                        const parentTag = c.parent_incident_id
+                            ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">${renderIcon('link-2', 'w-2.5 h-2.5')}${escapeHtml(c.parent_incident_id)}</span>`
+                            : '';
+                        const noteTag = c.analyst_note
+                            ? `<span title="Có ghi chú Analyst" class="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-300">${renderIcon('file-text', 'w-3 h-3')}</span>`
+                            : '';
+
+                        const actParts = _toVnDateParts(_getCaseActivityTs(c));
+                        const createdParts = _toVnDateParts(c.created_at_ts);
+                        const updatedDisplay = actParts.key !== 'unknown'
+                            ? `${actParts.dm} · ${actParts.hms}`
+                            : (c.updated_at || c.created_at || '');
+                        const openedDiffHtml = (actParts.key !== 'unknown' && createdParts.key !== 'unknown' && createdParts.key !== actParts.key)
+                            ? `<div class="text-[10px] text-muted-foreground/80">Mở: ${escapeHtml(createdParts.dm)}</div>`
+                            : '';
+
+                        return `
+                            <tr onclick="openCaseDetail('${escapeHtml(c.id)}', 'summary')">
+                                <td class="min-w-[260px]">
+                                    <div class="flex items-center gap-2">
+                                        <span class="font-mono font-semibold text-foreground">${escapeHtml(c.id)}</span>
+                                        ${domainChip}
+                                        ${parentTag}
+                                        ${noteTag}
+                                    </div>
+                                    <div class="text-xs text-foreground/90 font-medium mt-0.5 line-clamp-1">${escapeHtml(c.title || '')}</div>
+                                </td>
+                                <td class="whitespace-nowrap">
+                                    <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${getSeverityChipClass(c.severity)}">${escapeHtml(c.severity || 'LOW')}</span>
+                                </td>
+                                <td class="whitespace-nowrap">${statusBadge}</td>
+                                <td class="whitespace-nowrap">
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(c.verdict)}">${escapeHtml(c.verdict || 'UNKNOWN')}</span>
+                                </td>
+                                <td class="whitespace-nowrap font-mono text-foreground">
+                                    <span class="font-semibold">${alertCountNum}</span>
+                                    <span class="text-muted-foreground text-[11px]"> · SLM ${Number(c.slm_calls || 0)}</span>
+                                </td>
+                                <td class="font-mono text-[11px] text-muted-foreground max-w-[240px] truncate" title="${targetText}">${targetText}</td>
+                                <td class="whitespace-nowrap font-mono text-[11px] text-muted-foreground">
+                                    <div>${escapeHtml(updatedDisplay)}</div>
+                                    ${openedDiffHtml}
+                                </td>
+                            </tr>
+                        `;
+                    }).join('');
+
+                    return headerRowHtml + caseRowsHtml;
                 }).join('');
             }
         });
@@ -515,8 +738,9 @@ function renderCasesList(cases, parentIncidents, force = false) {
     if (pagEl) {
         const showFrom = totalFiltered === 0 ? 0 : startIdx + 1;
         const showTo = Math.min(totalFiltered, startIdx + paged.length);
+        const totalDayCount = Object.keys(dayTotals).length;
         pagEl.innerHTML = `
-            <div>Hiển thị <span class="font-mono font-semibold text-foreground">${showFrom}-${showTo}</span> / <span class="font-mono">${totalFiltered}</span> Cases</div>
+            <div>Hiển thị <span class="font-mono font-semibold text-foreground">${showFrom}-${showTo}</span> / <span class="font-mono">${totalFiltered}</span> Cases · <span class="font-mono">${totalDayCount}</span> ngày</div>
             <div class="flex items-center gap-1.5">
                 <button type="button" onclick="setCasePage(${casePage - 1})" ${casePage <= 1 ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:cursor-not-allowed transition">Trước</button>
                 <span class="px-2 font-mono">Trang ${casePage}/${totalPages}</span>

@@ -32,6 +32,7 @@ from web.state import STATE, log_event, get_agent_memory_context, save_persisten
 
 def run_agent_loop(alert_summary: dict):
     replay_case_id = alert_summary.get("_replay_case_id")
+    reset_verdict_history = bool(alert_summary.get("_reset_verdict_history"))
     if not replay_case_id:
         STATE["stats"]["total_alerts"] += 1
 
@@ -148,7 +149,7 @@ def run_agent_loop(alert_summary: dict):
                 "   - Neu Giai doan 1 da kich hoat va tep doc hai CHUA DUOC THUC THI hoac KHONG CO KHA NANG LAY LAN NGANG, goi tool_wazuh_endpoint_response(action='release_isolation') de MO CO LAP MANG nhung VAN GIU CACH LY FILE.\n"
                 "   - Neu ma doc DA DUOC THUC THI (co tien trinh Sysmon/Auditd/PowerShell/Reverse shell) VA CO NGUY CO LAY LAN / KET NOI C2 (T1021, T1570, T1059), goi tool_wazuh_endpoint_response(action='keep_isolated') de GIU CO LAP MANG.\n"
                 "6. Cuoi cung, ket luan bang tieng Viet theo dinh dang ro rang:\n"
-                "   - Phan quyet: [TRUE POSITIVE | FALSE POSITIVE | SUSPICIOUS | UNKNOWN]\n"
+                "   - Phan quyet: <chi ghi DUNG 1 nhan: TRUE POSITIVE hoac FALSE POSITIVE hoac SUSPICIOUS hoac UNKNOWN; dat tren 1 dong rieng, KHONG dat trong bang Markdown va KHONG kem nhan khac trong ngoac>\n"
                 "   - MITRE ATT&CK: [Ma & Ten ky thuat neu co bang chung ro rang]\n"
                 "   - Threat Intelligence: [Ket qua TI Hash]\n"
                 "   - Nguyen nhan & Bien phap: ..."
@@ -162,7 +163,7 @@ def run_agent_loop(alert_summary: dict):
                 "4. HANH DONG CHAN FIREWALL BAT BUOC: Neu canh bao la hanh vi quet mang (Nmap/Scan/RDP Probe), tan cong Web, Brute-force, hoac ket noi trai phep tu IP thuoc mang WAN ben ngoai (192.168.63.x) hoac Internet (va IP nguon co Verdict MALICIOUS hoac SUSPICIOUS / ATTACKER), BAT BUOC goi ngay tool_block_firewall_ip de chan src_ip tren pfSense va ket luan TRUE POSITIVE!\n"
                 "5. AN TOAN FIREWALL: Chi chan src_ip cua ke tan cong, TUYET DOI KHONG chan victim_ip/dest_ip.\n"
                 "6. Cuoi cung, ket luan bang tieng Viet theo dinh dang ro rang:\n"
-                "   - Phan quyet: [TRUE POSITIVE | FALSE POSITIVE | SUSPICIOUS | UNKNOWN]\n"
+                "   - Phan quyet: <chi ghi DUNG 1 nhan: TRUE POSITIVE hoac FALSE POSITIVE hoac SUSPICIOUS hoac UNKNOWN; dat tren 1 dong rieng, KHONG dat trong bang Markdown va KHONG kem nhan khac trong ngoac>\n"
                 "   - MITRE ATT&CK: [Ma & Ten ky thuat]\n"
                 "   - Threat Intelligence: [Ket qua TI IP/Hash]\n"
                 "   - Nguyen nhan & Bien phap: ..."
@@ -173,6 +174,7 @@ def run_agent_loop(alert_summary: dict):
         prompt_payload.pop("_replay_case_id", None)
         prompt_payload.pop("_followup_slm", None)
         prompt_payload.pop("_followup_reason", None)
+        prompt_payload.pop("_reset_verdict_history", None)
         if not is_fim and src_ip not in ["unknown", None, ""]:
             prompt_payload.pop("file_path", None)
             prompt_payload.pop("event_type", None)
@@ -487,6 +489,7 @@ def run_agent_loop(alert_summary: dict):
             summary_text=final_text,
             has_blocked_ip=has_blocked_ip,
             endpoint_response=endpoint_response_summary,
+            reset_verdict_history=reset_verdict_history,
         )
 
         log_event("VERDICT", f"[{case_obj['id']}][{verdict}] {final_text[:120]}...")
@@ -547,8 +550,9 @@ def replay_case_alerts(case_id: str) -> int:
 
     selected = list(representatives.values())[-3:]
     log_event("CASE", f"🔄 Bắt đầu Replay kiểm toán {case_id} ({len(selected)} cảnh báo đại diện từ {len(raw_alerts)} alerts gốc)...")
-    for alert in selected:
+    for idx, alert in enumerate(selected):
         payload = dict(alert)
         payload["_replay_case_id"] = case_id
+        payload["_reset_verdict_history"] = (idx == 0)
         run_agent_loop(payload)
     return len(selected)

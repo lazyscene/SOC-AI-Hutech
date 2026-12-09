@@ -543,3 +543,37 @@ html.dark .soc-room-tile.soc-room-tile-archived {
 html.dark .soc-room-tile.soc-room-tile-archived:hover {
     opacity: 1;
 }
+
+/* Cases Date-Group Separator Rows */
+.iris-table tbody tr.case-date-group-row {
+    background-color: hsl(var(--muted) / 0.58);
+    border-top: 1px solid hsl(var(--border));
+    border-bottom: 1px solid hsl(var(--border));
+    cursor: pointer;
+    user-select: none;
+}
+
+.iris-table tbody tr.case-date-group-row:hover {
+    background-color: hsl(var(--muted) / 0.85);
+}
+
+.iris-table tbody tr.case-date-group-row td {
+    padding: 0.55rem 1rem;
+    border-left: 3px solid transparent;
+}
+
+.iris-table tbody tr.case-date-group-row.is-today td {
+    border-left-color: #06b6d4;
+}
+
+html.dark .iris-table tbody tr.case-date-group-row {
+    background-color: hsl(209 19% 21%);
+}
+
+html.dark .iris-table tbody tr.case-date-group-row:hover {
+    background-color: hsl(209 20% 25%);
+}
+
+html.dark .iris-table tbody tr.case-date-group-row.is-today {
+    background-color: rgba(8, 145, 178, 0.14);
+}
