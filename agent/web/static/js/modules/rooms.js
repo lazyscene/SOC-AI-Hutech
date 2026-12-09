@@ -838,7 +838,27 @@ function prefillDecisionTarget() {
     const actionType = document.getElementById('dec-action-type')?.value || 'BLOCK_IP';
     const targetEl = document.getElementById('dec-target');
     const ttlEl = document.getElementById('dec-ttl-seconds');
+    const ttlHintEl = document.getElementById('dec-ttl-hint');
     if (!targetEl) return;
+
+    const isAutoBlockTtl = actionType === 'BLOCK_IP';
+    const isWazuhArAction = actionType === 'ISOLATE_ENDPOINT' || actionType === 'RELEASE_ENDPOINT' || actionType === 'QUARANTINE_FILE';
+    if (ttlEl) {
+        if (isAutoBlockTtl) {
+            if (ttlEl.value === '0') ttlEl.value = '3600';
+        } else {
+            ttlEl.value = '0';
+        }
+    }
+    if (ttlHintEl) {
+        if (isAutoBlockTtl) {
+            ttlHintEl.textContent = 'pfSense Block IP: Hết TTL sẽ tự động gỡ chặn IP.';
+        } else if (isWazuhArAction) {
+            ttlHintEl.textContent = 'Wazuh AR: Mặc định không tự đảo ngược. Nếu đặt TTL, hết hạn chỉ tạo đề xuất chờ người xác nhận.';
+        } else {
+            ttlHintEl.textContent = 'Mặc định không có TTL tự động.';
+        }
+    }
 
     const cObj = (cachedCasesData.cases || []).find(c => c.id === caseId);
     if (actionType === 'QUARANTINE_FILE') {
@@ -852,11 +872,7 @@ function prefillDecisionTarget() {
             }
         }
         targetEl.value = aid ? (fpath ? `${aid}|${fpath}` : `${aid}|`) : fpath;
-        if (ttlEl) ttlEl.value = '0';
         return;
-    }
-    if (ttlEl && (actionType === 'BLOCK_IP' || actionType === 'ISOLATE_ENDPOINT' || actionType === 'RELEASE_ENDPOINT')) {
-        if (ttlEl.value === '0') ttlEl.value = '3600';
     }
     if (actionType === 'CLOSE_CASE') {
         targetEl.value = caseId || '';
@@ -946,15 +962,15 @@ function revertDecisionItem(decisionId, prefillReason = '') {
     const titleEl = document.getElementById('revert-modal-title');
     if (titleEl) {
         titleEl.innerHTML = isQuarantineFile
-            ? `${renderIcon('file-check-2', 'h-4 w-4')}<span>Xác nhận Khôi phục File (Đảo ngược Cách ly)</span>`
-            : `${renderIcon('triangle-alert', 'h-4 w-4')}<span>Xác nhận Đảo ngược Kiểm soát (Human Safety Gate)</span>`;
+            ? `${renderIcon('file-check-2', 'h-4 w-4 shrink-0 mt-0.5')}<span>Xác nhận Khôi phục File (Đảo ngược Cách ly)</span>`
+            : `${renderIcon('triangle-alert', 'h-4 w-4 shrink-0 mt-0.5')}<span>Xác nhận Đảo ngược Kiểm soát (Human Safety Gate)</span>`;
     }
 
     const submitBtn = document.getElementById('btn-confirm-revert-submit');
     if (submitBtn) {
         submitBtn.innerHTML = isQuarantineFile
-            ? `${renderIcon('file-check-2', 'h-3.5 w-3.5')}<span>Xác nhận &amp; Khôi phục File</span>`
-            : `${renderIcon('undo-2', 'h-3.5 w-3.5')}<span>Xác nhận &amp; Thực thi Đảo ngược</span>`;
+            ? `${renderIcon('file-check-2', 'h-3.5 w-3.5 shrink-0')}<span>Xác nhận &amp; Khôi phục File</span>`
+            : `${renderIcon('undo-2', 'h-3.5 w-3.5 shrink-0')}<span>Xác nhận &amp; Thực thi Đảo ngược</span>`;
     }
 
     const metaEl = document.getElementById('revert-modal-header-meta');
@@ -968,7 +984,7 @@ function revertDecisionItem(decisionId, prefillReason = '') {
     if (originEl) {
         const srcText = dec.source_label || (dec.source_case_id ? `Khởi phát từ ${dec.source_case_id}` : 'Không xác định');
         originEl.innerHTML = `<div class="font-semibold text-foreground mb-0.5">Nguồn gốc Control:</div>`
-            + `<div class="font-mono text-[11px] ${dec.is_orphan ? 'text-rose-600 dark:text-[#ff525c] font-semibold' : 'text-cyan-700 dark:text-cyan-300'}">${escapeHtml(srcText)}</div>`;
+            + `<div class="font-mono text-[11px] break-all ${dec.is_orphan ? 'text-rose-600 dark:text-[#ff525c] font-semibold' : 'text-cyan-700 dark:text-cyan-300'}">${escapeHtml(srcText)}</div>`;
     }
 
     const impactEl = document.getElementById('revert-modal-impact-banner');
@@ -987,14 +1003,14 @@ function revertDecisionItem(decisionId, prefillReason = '') {
             warnTitle = 'CẢNH BÁO ORPHAN CONTROL: Control này có nguồn khởi phát không xác định. Hãy chắc chắn bạn hiểu tác động thực tế trước khi gỡ.';
         }
         const chipsHtml = details.length > 0
-            ? details.map(c => `<div class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-card/80 border border-border text-[11px] font-mono">
-                <span><b class="text-cyan-700 dark:text-cyan-300">${escapeHtml(c.case_id)}</b> <span class="text-[10px] px-1 rounded ${c.role === 'SOURCE' ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'}">${escapeHtml(c.role)}</span> · ${escapeHtml(c.title || '')}</span>
-                <span class="shrink-0 text-[10px] text-muted-foreground">${escapeHtml(c.status)} / ${escapeHtml(c.verdict)}</span>
-            </div>`).join('')
+            ? `<div class="space-y-1.5 max-h-40 overflow-y-auto pr-1">${details.map(c => `<div class="flex items-start justify-between gap-2 min-w-0 px-2 py-1 rounded bg-card/80 border border-border text-[11px] font-mono">
+                <span class="min-w-0 break-words"><b class="text-cyan-700 dark:text-cyan-300">${escapeHtml(c.case_id)}</b> <span class="text-[10px] px-1 rounded ${c.role === 'SOURCE' ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'}">${escapeHtml(c.role)}</span> · ${escapeHtml(c.title || '')}</span>
+                <span class="shrink-0 text-[10px] text-muted-foreground whitespace-nowrap">${escapeHtml(c.status)} / ${escapeHtml(c.verdict)}</span>
+            </div>`).join('')}</div>`
             : (rawIds.length > 0
-                ? `<div class="font-mono text-[11px]">${rawIds.map(escapeHtml).join(', ')}</div>`
+                ? `<div class="font-mono text-[11px] break-all max-h-28 overflow-y-auto">${rawIds.map(escapeHtml).join(', ')}</div>`
                 : '<div class="text-[11px] text-muted-foreground">Không có Case nào được liên kết trực tiếp.</div>');
-        impactEl.innerHTML = `<div class="font-bold text-amber-700 dark:text-amber-300 inline-flex items-start gap-1.5">${renderIcon(warnIcon, 'w-3.5 h-3.5 mt-0.5')}<span>${escapeHtml(warnTitle)}</span></div>${chipsHtml}`;
+        impactEl.innerHTML = `<div class="font-bold text-amber-700 dark:text-amber-300 flex items-start gap-1.5 min-w-0">${renderIcon(warnIcon, 'w-3.5 h-3.5 shrink-0 mt-0.5')}<span class="min-w-0 break-all">${escapeHtml(warnTitle)}</span></div>${chipsHtml}`;
     }
 
     const reasonInput = document.getElementById('revert-confirm-reason');
@@ -1006,6 +1022,8 @@ function revertDecisionItem(decisionId, prefillReason = '') {
     if (reasonInput) {
         reasonInput.value = prefillReason || (dec.pending_revert_proposal?.reason || '');
     }
+    const bodyEl = document.getElementById('revert-modal-body');
+    if (bodyEl) bodyEl.scrollTop = 0;
     modal.classList.remove('hidden');
     setTimeout(() => reasonInput?.focus(), 40);
 }
@@ -1045,7 +1063,7 @@ async function confirmRevertModalSubmit(e) {
             await refresh();
         } else {
             if (errEl) {
-                errEl.innerHTML = `<span class="inline-flex items-center gap-1">${renderIcon('triangle-alert', 'w-3.5 h-3.5 shrink-0')}<span>${escapeHtml(data.message || 'Không thể đảo ngược quyết định.')}</span></span>`;
+                errEl.innerHTML = `<span class="flex items-start gap-1 min-w-0">${renderIcon('triangle-alert', 'w-3.5 h-3.5 shrink-0 mt-0.5')}<span class="min-w-0 break-words">${escapeHtml(data.message || 'Không thể đảo ngược quyết định.')}</span></span>`;
                 errEl.classList.remove('hidden');
             } else {
                 alert(data.message || 'Không thể đảo ngược quyết định.');
@@ -1053,7 +1071,7 @@ async function confirmRevertModalSubmit(e) {
         }
     } catch (err) {
         if (errEl) {
-            errEl.innerHTML = `<span class="inline-flex items-center gap-1">${renderIcon('triangle-alert', 'w-3.5 h-3.5 shrink-0')}<span>${escapeHtml('Lỗi đảo ngược Decision: ' + err)}</span></span>`;
+            errEl.innerHTML = `<span class="flex items-start gap-1 min-w-0">${renderIcon('triangle-alert', 'w-3.5 h-3.5 shrink-0 mt-0.5')}<span class="min-w-0 break-words">${escapeHtml('Lỗi đảo ngược Decision: ' + err)}</span></span>`;
             errEl.classList.remove('hidden');
         } else {
             alert('Lỗi đảo ngược Decision: ' + err);
@@ -1259,8 +1277,9 @@ function _renderDecisionDetailPanel(d, activeRoom, opts = {}) {
         ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-rose-500/15 text-rose-700 border border-rose-500/30 dark:bg-red-600/35 dark:text-red-100 dark:border-red-500/70">${renderIcon('triangle-alert', 'w-3 h-3')}<span>Orphan Control</span></span>`
         : '';
 
+    const isAutoRevertTtl = String(d.action_type || '').toUpperCase() === 'BLOCK_IP';
     const ttlBadge = (!isReverted && d.expires_at)
-        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25">${renderIcon('clock', 'w-3 h-3')}<span>TTL tới ${escapeHtml(d.expires_at)}</span></span>`
+        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25">${renderIcon('clock', 'w-3 h-3')}<span>${isAutoRevertTtl ? 'TTL tự gỡ lúc' : 'Rà soát tới'} ${escapeHtml(d.expires_at)}</span></span>`
         : '';
 
     const activeRevertLabel = isQuarantineFile ? 'Khôi phục file' : 'Đảo ngược';

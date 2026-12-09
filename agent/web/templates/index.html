@@ -1007,8 +1007,8 @@
     </div>
 
     <!-- Modal: Create Contingency Room -->
-    <div id="modal-create-room" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="iris-panel w-full max-w-md p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="create-room-modal-title">
+    <div id="modal-create-room" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+        <div class="iris-panel w-full max-w-md max-h-[90vh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="create-room-modal-title">
             <div class="flex items-center justify-between border-b border-border pb-3">
                 <h3 id="create-room-modal-title" class="text-sm font-bold text-foreground inline-flex items-center gap-2">
                     <i data-lucide="shield-alert" class="h-4 w-4 text-rose-500"></i>
@@ -1055,8 +1055,8 @@
     </div>
 
     <!-- Modal: Escalate Case to Contingency Room -->
-    <div id="modal-escalate-case-room" onclick="if (event.target === this) closeEscalateCaseModal()" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="iris-panel w-full max-w-lg p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="escalate-room-modal-title">
+    <div id="modal-escalate-case-room" onclick="if (event.target === this) closeEscalateCaseModal()" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+        <div class="iris-panel w-full max-w-lg max-h-[90vh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="escalate-room-modal-title">
             <div class="flex items-center justify-between border-b border-border pb-3">
                 <h3 id="escalate-room-modal-title" class="text-sm font-bold text-foreground inline-flex items-center gap-2">
                     <i data-lucide="siren" class="h-4 w-4 text-rose-500 dark:text-[#ff4d57]"></i>
@@ -1124,8 +1124,8 @@
     </div>
 
     <!-- Modal: Create Tactical Decision -->
-    <div id="modal-create-decision" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="iris-panel w-full max-w-lg p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="create-decision-modal-title">
+    <div id="modal-create-decision" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+        <div class="iris-panel w-full max-w-lg max-h-[90vh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="create-decision-modal-title">
             <div class="flex items-center justify-between border-b border-border pb-3">
                 <h3 id="create-decision-modal-title" class="text-sm font-bold text-foreground inline-flex items-center gap-2">
                     <i data-lucide="gavel" class="h-4 w-4 text-amber-500"></i>
@@ -1175,6 +1175,7 @@
                         </select>
                     </div>
                 </div>
+                <div id="dec-ttl-hint" class="text-[11px] text-muted-foreground"></div>
                 <div class="flex justify-end gap-2 pt-3 border-t border-border">
                     <button type="button" onclick="closeCreateDecisionModal()" class="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium transition">Hủy bỏ</button>
                     <button type="submit" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition">
@@ -1187,37 +1188,41 @@
     </div>
 
     <!-- Safety Confirmation Modal for Reverting Active Controls / Decisions -->
-    <div id="modal-confirm-revert" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="iris-panel w-full max-w-lg p-5 space-y-4 shadow-2xl border-rose-500/40" role="dialog" aria-modal="true" aria-labelledby="revert-modal-title">
-            <div class="flex items-start justify-between gap-3 border-b border-border pb-3">
-                <div>
-                    <h3 id="revert-modal-title" class="text-sm font-bold text-rose-600 dark:text-rose-400 flex items-center gap-2">
-                        <i data-lucide="triangle-alert" class="h-4 w-4"></i>
+    <div id="modal-confirm-revert" onclick="if (event.target === this) closeRevertConfirmModal()" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+        <div class="iris-panel w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border-rose-500/40 my-auto" role="dialog" aria-modal="true" aria-labelledby="revert-modal-title">
+            <div class="shrink-0 flex items-start justify-between gap-3 border-b border-border px-5 pt-4 pb-3">
+                <div class="min-w-0 flex-1">
+                    <h3 id="revert-modal-title" class="text-sm font-bold text-rose-600 dark:text-rose-400 flex items-start gap-2">
+                        <i data-lucide="triangle-alert" class="h-4 w-4 shrink-0 mt-0.5"></i>
                         <span>Xác nhận Đảo ngược Kiểm soát (Human Safety Gate)</span>
                     </h3>
-                    <div id="revert-modal-header-meta" class="text-[11px] font-mono text-muted-foreground mt-1"></div>
+                    <div id="revert-modal-header-meta" class="text-[11px] font-mono text-muted-foreground mt-1 break-all max-h-16 overflow-y-auto pr-1"></div>
                 </div>
-                <button type="button" onclick="closeRevertConfirmModal()" class="inline-flex items-center justify-center text-muted-foreground hover:text-foreground text-sm p-1 rounded" aria-label="Đóng">
+                <button type="button" onclick="closeRevertConfirmModal()" class="shrink-0 inline-flex items-center justify-center text-muted-foreground hover:text-foreground text-sm p-1 rounded" aria-label="Đóng">
                     <i data-lucide="x" class="h-4 w-4"></i>
                 </button>
             </div>
 
-            <div id="revert-modal-origin" class="text-xs rounded-lg p-2.5 border border-border bg-muted/40"></div>
-            <div id="revert-modal-impact-banner" class="text-xs rounded-lg p-3 border border-amber-500/40 bg-amber-500/10 space-y-1.5"></div>
-
-            <form onsubmit="confirmRevertModalSubmit(event)" class="space-y-3">
+            <form id="form-confirm-revert" onsubmit="confirmRevertModalSubmit(event)" class="flex-1 min-h-0 flex flex-col overflow-hidden">
                 <input type="hidden" id="revert-modal-decision-id" value="">
-                <div>
-                    <label for="revert-confirm-reason" class="block text-xs font-semibold text-foreground mb-1">
-                        Lý do đảo ngược bắt buộc (Audit Log &amp; Case Timeline) <span class="text-rose-500">*</span>
-                    </label>
-                    <textarea id="revert-confirm-reason" rows="3" required placeholder="Nhập lý do chi tiết (ví dụ: Đã xác minh xử lý sạch tiến trình trên Linux Server / False Positive)..." class="iris-input w-full px-3 py-2 text-xs"></textarea>
-                    <div id="revert-confirm-error" class="hidden text-[11px] text-rose-500 font-medium mt-1"></div>
+
+                <div id="revert-modal-body" class="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+                    <div id="revert-modal-origin" class="text-xs rounded-lg p-2.5 border border-border bg-muted/40 break-words"></div>
+                    <div id="revert-modal-impact-banner" class="text-xs rounded-lg p-3 border border-amber-500/40 bg-amber-500/10 space-y-2 min-w-0"></div>
+
+                    <div>
+                        <label for="revert-confirm-reason" class="block text-xs font-semibold text-foreground mb-1">
+                            Lý do đảo ngược bắt buộc (Audit Log &amp; Case Timeline) <span class="text-rose-500">*</span>
+                        </label>
+                        <textarea id="revert-confirm-reason" rows="3" required placeholder="Nhập lý do chi tiết (ví dụ: Đã xác minh xử lý sạch tiến trình trên Linux Server / False Positive)..." class="iris-input w-full px-3 py-2 text-xs resize-y max-h-40"></textarea>
+                        <div id="revert-confirm-error" class="hidden text-[11px] text-rose-500 font-medium mt-1 break-words max-h-24 overflow-y-auto"></div>
+                    </div>
                 </div>
-                <div class="flex justify-end gap-2 pt-2 border-t border-border">
+
+                <div class="shrink-0 flex flex-wrap justify-end gap-2 px-5 py-3 border-t border-border bg-card">
                     <button type="button" onclick="closeRevertConfirmModal()" class="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium transition">Hủy bỏ</button>
                     <button id="btn-confirm-revert-submit" type="submit" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition">
-                        <i data-lucide="undo-2" class="h-3.5 w-3.5"></i>
+                        <i data-lucide="undo-2" class="h-3.5 w-3.5 shrink-0"></i>
                         <span>Xác nhận &amp; Thực thi Đảo ngược</span>
                     </button>
                 </div>

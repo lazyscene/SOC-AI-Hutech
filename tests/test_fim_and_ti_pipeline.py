@@ -1861,6 +1861,163 @@ class TestCaseManagement(unittest.TestCase):
             self.assertEqual(q_drifted["status"], "REVERTED")
             self.assertEqual(q_drifted["drift_status"], "DRIFT_FILE_RESTORED")
 
+    def test_wazuh_ar_ttl_never_auto_reverts_only_proposes_for_human_confirm(self):
+        """pfSense BLOCK_IP giữ TTL auto-revert 3600s; Wazuh AR mặc định TTL=0 và nếu có TTL hết hạn chỉ tạo pending_revert_proposal chờ người xác nhận."""
+        from tools.wazuh_tools import tool_wazuh_endpoint_response
+
+        ensure_default_rooms()
+        ensure_default_assets()
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        win_file = r"C:\Users\victim2\Downloads\report_ttl.exe"
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch), \
+             patch("tools.firewall_tools.tool_block_firewall_ip", return_value="Blocked OK"), \
+             patch("tools.firewall_tools.tool_unblock_firewall_ip", return_value="Unblocked OK"):
+            # 1. Chính sách TTL mặc định
+            c_ep = ingest_alert_into_case({
+                "source": "Wazuh EDR",
+                "level": 12,
+                "title": "Backdoor on 002",
+                "agent_id": "002",
+                "agent_name": "ubuntu-web",
+                "victim_ip": "192.168.214.10",
+            })["case"]
+            tool_wazuh_endpoint_response(agent_id="002", action="keep_isolated", reason="Reverse shell", case_id=c_ep["id"])
+            finalize_case_analysis(
+                c_ep["id"],
+                verdict="TRUE POSITIVE",
+                summary_text="Isolated 002",
+                endpoint_response="Phase 2: Giữ khóa cô lập mạng",
+            )
+            attach_case_to_room("ROOM-0001", c_ep["id"])
+
+            iso_002 = next(
+                d for d in STATE["tactical_decisions"]
+                if d.get("control_key") == "ENDPOINT_ISOLATION:002" and d.get("status") == "ACTIVE"
+            )
+            self.assertEqual(iso_002["ttl_seconds"], 0)
+            self.assertIsNone(iso_002.get("expires_at_ts"))
+
+            ok_man_iso, res_man_iso, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "ISOLATE_ENDPOINT",
+                "target": "003",
+                "reason": "Cô lập thủ công agent 003",
+            })
+            self.assertTrue(ok_man_iso)
+            self.assertEqual(res_man_iso["decision"]["ttl_seconds"], 0)
+            self.assertIsNone(res_man_iso["decision"].get("expires_at_ts"))
+
+            ok_blk, res_blk, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "BLOCK_IP",
+                "target": "192.168.63.245",
+                "reason": "Chặn IP tấn công pfSense",
+            })
+            self.assertTrue(ok_blk)
+            blk_id = res_blk["decision"]["id"]
+            self.assertEqual(res_blk["decision"]["ttl_seconds"], 3600)
+            self.assertIsNotNone(res_blk["decision"].get("expires_at_ts"))
+
+            # 2. ISOLATE_ENDPOINT có TTL=60 khi hết hạn CHỈ tạo pending_revert_proposal, KHÔNG tự mở khóa
+            ok_ttl_iso, res_ttl_iso, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "ISOLATE_ENDPOINT",
+                "target": "002",
+                "case_id": c_ep["id"],
+                "reason": "Đặt thời hạn rà soát 60s",
+                "ttl_seconds": 60,
+            })
+            self.assertTrue(ok_ttl_iso)
+            iso_dec_id = res_ttl_iso["decision"]["id"]
+            self.assertEqual(iso_dec_id, iso_002["id"])
+
+            live_iso = next(d for d in STATE["tactical_decisions"] if d["id"] == iso_dec_id)
+            live_iso["expires_at_ts"] = time.time() - 5.0
+            dispatched.clear()
+
+            ov_1 = get_contingency_rooms_overview()
+            iso_after_1 = next(d for d in ov_1["decisions"] if d["id"] == iso_dec_id)
+            self.assertEqual(iso_after_1["status"], "ACTIVE")
+            self.assertEqual(STATE["endpoint_containment"]["002"]["isolation_status"], "ISOLATED (LOCKED)")
+            self.assertFalse(any(cmd == "!unisolate-endpoint" for _, cmd, _ in dispatched))
+            self.assertIsNotNone(iso_after_1.get("pending_revert_proposal"))
+            self.assertEqual(iso_after_1["pending_revert_proposal"]["proposed_by"], "ttl-scheduler")
+
+            prop_audits_1 = [
+                a for a in STATE["control_audit_logs"]
+                if a.get("action") == "REVERT_PROPOSED" and a.get("decision_id") == iso_dec_id and a.get("actor") == "ttl-scheduler"
+            ]
+            self.assertEqual(len(prop_audits_1), 1)
+            room_1 = next(r for r in ov_1["rooms"] if r["id"] == "ROOM-0001")
+            review_msgs_1 = [m for m in room_1.get("messages", []) if m.get("decision_id") == iso_dec_id and "[TTL REVIEW]" in m.get("text", "")]
+            self.assertEqual(len(review_msgs_1), 1)
+
+            # Gọi overview lần 2 không được sinh trùng audit/tin nhắn
+            ov_2 = get_contingency_rooms_overview()
+            prop_audits_2 = [
+                a for a in STATE["control_audit_logs"]
+                if a.get("action") == "REVERT_PROPOSED" and a.get("decision_id") == iso_dec_id and a.get("actor") == "ttl-scheduler"
+            ]
+            room_2 = next(r for r in ov_2["rooms"] if r["id"] == "ROOM-0001")
+            review_msgs_2 = [m for m in room_2.get("messages", []) if m.get("decision_id") == iso_dec_id and "[TTL REVIEW]" in m.get("text", "")]
+            self.assertEqual(len(prop_audits_2), 1)
+            self.assertEqual(len(review_msgs_2), 1)
+
+            # Con người từ chối đề xuất -> xóa proposal & expires_at_ts đã qua, giữ ACTIVE, không tự đề xuất lại
+            ok_rej, rej_res, _ = reject_revert_proposal(iso_dec_id, reason="Vẫn đang điều tra trên 002")
+            self.assertTrue(ok_rej)
+            self.assertIsNone(rej_res["decision"].get("pending_revert_proposal"))
+            self.assertIsNone(rej_res["decision"].get("expires_at_ts"))
+            ov_3 = get_contingency_rooms_overview()
+            iso_after_3 = next(d for d in ov_3["decisions"] if d["id"] == iso_dec_id)
+            self.assertEqual(iso_after_3["status"], "ACTIVE")
+            self.assertIsNone(iso_after_3.get("pending_revert_proposal"))
+            self.assertEqual(STATE["endpoint_containment"]["002"]["isolation_status"], "ISOLATED (LOCKED)")
+
+            # 3. QUARANTINE_FILE đặt TTL=60 khi hết hạn KHÔNG gọi !restore-file mà chỉ tạo đề xuất; xác nhận thủ công mới khôi phục
+            ok_q, res_q, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "QUARANTINE_FILE",
+                "target": f"003|{win_file}",
+                "reason": "Cách ly file nghi vấn 60s rà soát",
+                "ttl_seconds": 60,
+            })
+            self.assertTrue(ok_q)
+            q_id = res_q["decision"]["id"]
+            live_q = next(d for d in STATE["tactical_decisions"] if d["id"] == q_id)
+            live_q["expires_at_ts"] = time.time() - 5.0
+            dispatched.clear()
+
+            ov_q = get_contingency_rooms_overview()
+            q_after = next(d for d in ov_q["decisions"] if d["id"] == q_id)
+            self.assertEqual(q_after["status"], "ACTIVE")
+            self.assertFalse(any(cmd == "!restore-file" for _, cmd, _ in dispatched))
+            self.assertIn(win_file, STATE["endpoint_containment"]["003"]["quarantined_files"])
+            self.assertIsNotNone(q_after.get("pending_revert_proposal"))
+            self.assertEqual(q_after["pending_revert_proposal"]["proposed_by"], "ttl-scheduler")
+
+            ok_rev_q, rev_q_res, _ = revert_tactical_decision(
+                q_id,
+                reason="Con người xác nhận khôi phục sau hết hạn rà soát TTL",
+                actor="SOC Commander",
+            )
+            self.assertTrue(ok_rev_q)
+            self.assertEqual(rev_q_res["decision"]["status"], "REVERTED")
+            self.assertIn(("003", "!restore-file", ["restore", win_file]), dispatched)
+            self.assertNotIn(win_file, STATE["endpoint_containment"]["003"]["quarantined_files"])
+
+            # 4. pfSense BLOCK_IP hết hạn VẪN tự động gỡ chặn như cũ
+            live_blk = next(d for d in STATE["tactical_decisions"] if d["id"] == blk_id)
+            live_blk["expires_at_ts"] = time.time() - 5.0
+            ov_blk = get_contingency_rooms_overview()
+            blk_after = next(d for d in ov_blk["decisions"] if d["id"] == blk_id)
+            self.assertEqual(blk_after["status"], "REVERTED")
+            self.assertTrue(blk_after.get("expired"))
+            self.assertEqual(blk_after.get("reverted_by"), "ttl-scheduler")
+            self.assertNotIn("192.168.63.245", STATE["stats"]["blocked_ips"])
+
     def test_decode_base64_supports_powershell_utf16le_and_utf8(self):
         """tool_decode_base64 giải mã sạch cả chuỗi UTF-16LE của PowerShell -EncodedCommand lẫn UTF-8."""
         import base64

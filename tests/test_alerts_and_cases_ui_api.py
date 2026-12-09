@@ -410,7 +410,6 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
         ):
             self.assertIn(cls_name, css_text)
 
-
     def test_cases_page_has_date_grouping_and_filters(self):
         try:
             from web.routes import _render_index_html_with_asset_versions
@@ -459,6 +458,52 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
             "toggleAllCaseDateGroups",
         ):
             self.assertIn(symbol, cases_js)
+
+    def test_revert_confirm_modal_prevents_viewport_overflow(self):
+        html_path = os.path.join(AGENT_DIR, "web", "templates", "index.html")
+        with open(html_path, "r", encoding="utf-8") as fh:
+            html = fh.read()
+
+        modal_start = html.index('id="modal-confirm-revert"')
+        modal_end = html.index("<script", modal_start)
+        modal_html = html[modal_start:modal_end]
+
+        for required_fragment in (
+            "max-h-[90vh]",
+            "flex flex-col overflow-hidden",
+            'id="revert-modal-body"',
+            "flex-1 min-h-0 overflow-y-auto",
+            'id="revert-modal-header-meta"',
+            "break-all",
+            'id="btn-confirm-revert-submit"',
+            "shrink-0 flex flex-wrap justify-end",
+        ):
+            self.assertIn(required_fragment, modal_html)
+
+        # Sibling modals also carry viewport-height overflow guards
+        for modal_id in ("modal-create-room", "modal-escalate-case-room", "modal-create-decision"):
+            start = html.index(f'id="{modal_id}"')
+            snippet = html[start : start + 450]
+            self.assertIn("max-h-[90vh]", snippet)
+            self.assertIn("overflow-y-auto", snippet)
+
+        rooms_js_path = os.path.join(AGENT_DIR, "web", "static", "js", "modules", "rooms.js")
+        with open(rooms_js_path, "r", encoding="utf-8") as fh:
+            rooms_js = fh.read()
+
+        fn_start = rooms_js.index("function revertDecisionItem(")
+        fn_end = rooms_js.index("function closeRevertConfirmModal()", fn_start)
+        fn_body = rooms_js[fn_start:fn_end]
+
+        for required_js in (
+            "max-h-40 overflow-y-auto",
+            "break-all",
+            "break-words",
+            "revert-modal-body",
+            "scrollTop = 0",
+        ):
+            self.assertIn(required_js, fn_body)
+
 
 if __name__ == "__main__":
     unittest.main()

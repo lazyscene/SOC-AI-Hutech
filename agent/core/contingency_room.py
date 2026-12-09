@@ -108,6 +108,8 @@ def _find_room_for_case(case_id: str) -> Optional[Dict[str, Any]]:
 DEFAULT_CONTROL_TTL_SECONDS = 3600
 MAX_CONTROL_AUDIT_LOGS = 500
 _ISOLATED_STATUSES = {"ISOLATED (LOCKED)", "TEMP_ISOLATED", "ISOLATED"}
+WAZUH_AR_ACTION_TYPES = {"ISOLATE_ENDPOINT", "RELEASE_ENDPOINT", "QUARANTINE_FILE"}
+AUTO_REVERT_TTL_ACTION_TYPES = {"BLOCK_IP"}
 
 
 def _is_isolated_status(status: Any) -> bool:
@@ -149,8 +151,8 @@ def _make_control_key(action_type: str, target: str) -> str:
 
 def _default_ttl_for_action(action_type: str) -> int:
     act = str(action_type or "").strip().upper()
-    # QUARANTINE_FILE defaults to 0 (no auto-restore of quarantined malware on TTL expiry)
-    if act in ("BLOCK_IP", "ISOLATE_ENDPOINT", "RELEASE_ENDPOINT"):
+    # Chỉ pfSense BLOCK_IP tự động đảo ngược khi hết TTL; Wazuh AR mặc định không tự TTL
+    if act in AUTO_REVERT_TTL_ACTION_TYPES:
         return DEFAULT_CONTROL_TTL_SECONDS
     return 0
 
@@ -1158,30 +1160,77 @@ def reconcile_active_controls_locked(now_ts: Optional[float] = None) -> List[Dic
         except (TypeError, ValueError):
             continue
         if exp_ts_val > 0 and ts >= exp_ts_val:
+            act = str(d.get("action_type") or "").strip().upper()
             ttl_val = int(d.get("ttl_seconds") or DEFAULT_CONTROL_TTL_SECONDS)
-            exp_reason = f"Hết hạn TTL ({ttl_val}s) — tự động thu hồi & đảo ngược control"
             room = _get_room_by_id(d.get("room_id", "")) or _find_room_for_case(d.get("source_case_id") or d.get("case_id", ""))
-            ok_rev, rev_msg = _revert_decision_side_effect(d, reason=exp_reason, room=room)
-            d["status"] = "REVERTED"
-            d["expired"] = True
-            d["drift_status"] = "EXPIRED_TTL"
-            d["reverted_by"] = "ttl-scheduler"
-            d["revert_reason"] = exp_reason
-            d["revert_result"] = rev_msg if ok_rev else exp_reason
-            d["reverted_at"] = time_str
-            d["reverted_at_ts"] = ts
-            d["pending_revert_proposal"] = None
-            _record_control_audit("CONTROL_EXPIRED", d, "ttl-scheduler", exp_reason, now_ts=ts)
-            if room:
-                _append_room_message(
-                    room,
-                    sender="SOC System",
-                    role="SYSTEM",
-                    text=f"⏱️ [TTL EXPIRED] {d.get('id')} ({d.get('control_key')}) đã tự động đảo ngược do hết hạn TTL ({ttl_val}s).",
-                    case_id=d.get("source_case_id") or d.get("case_id", ""),
-                    decision_id=d.get("id", ""),
-                    now_ts=ts,
+
+            if act in AUTO_REVERT_TTL_ACTION_TYPES:
+                exp_reason = f"Hết hạn TTL ({ttl_val}s) — tự động thu hồi & đảo ngược control"
+                ok_rev, rev_msg = _revert_decision_side_effect(d, reason=exp_reason, room=room)
+                d["status"] = "REVERTED"
+                d["expired"] = True
+                d["drift_status"] = "EXPIRED_TTL"
+                d["reverted_by"] = "ttl-scheduler"
+                d["revert_reason"] = exp_reason
+                d["revert_result"] = rev_msg if ok_rev else exp_reason
+                d["reverted_at"] = time_str
+                d["reverted_at_ts"] = ts
+                d["pending_revert_proposal"] = None
+                d.pop("ttl_proposal_handled_exp_ts", None)
+                _record_control_audit("CONTROL_EXPIRED", d, "ttl-scheduler", exp_reason, now_ts=ts)
+                if room:
+                    _append_room_message(
+                        room,
+                        sender="SOC System",
+                        role="SYSTEM",
+                        text=f"⏱️ [TTL EXPIRED] {d.get('id')} ({d.get('control_key')}) đã tự động đảo ngược do hết hạn TTL ({ttl_val}s).",
+                        case_id=d.get("source_case_id") or d.get("case_id", ""),
+                        decision_id=d.get("id", ""),
+                        now_ts=ts,
+                    )
+            else:
+                # Wazuh AR & các control cần xác nhận con người: KHÔNG tự đảo ngược, chỉ tạo đề xuất chờ duyệt
+                if d.get("pending_revert_proposal") or d.get("ttl_proposal_handled_exp_ts") == exp_ts_val:
+                    continue
+                _refresh_decision_control_cases_locked(d)
+                impacted = list(d.get("control_cases") or [])
+                prop_reason = (
+                    f"Hết hạn rà soát TTL ({ttl_val}s) — Wazuh Active Response không tự đảo ngược; "
+                    "vui lòng kiểm tra và xác nhận thủ công."
                 )
+                if room and not d.get("room_id"):
+                    d["room_id"] = room["id"]
+                d["pending_revert_proposal"] = {
+                    "proposed_by": "ttl-scheduler",
+                    "proposed_at": time_str,
+                    "proposed_at_ts": ts,
+                    "reason": prop_reason,
+                    "impacted_cases": impacted,
+                    "source_case_id": d.get("source_case_id", ""),
+                    "is_orphan": bool(d.get("is_orphan")),
+                    "room_id": room["id"] if room else d.get("room_id", ""),
+                    "for_exp_ts": exp_ts_val,
+                }
+                d["ttl_proposal_handled_exp_ts"] = exp_ts_val
+                _record_control_audit("REVERT_PROPOSED", d, "ttl-scheduler", prop_reason, target_case_ids=impacted, now_ts=ts)
+                if room:
+                    impacted_str = (
+                        ", ".join(impacted)
+                        if impacted
+                        else ("Orphan Control (không rõ case gốc)" if d.get("is_orphan") else "Không gắn Case")
+                    )
+                    _append_room_message(
+                        room,
+                        sender="SOC System",
+                        role="SYSTEM",
+                        text=(
+                            f"⏳ [TTL REVIEW] {d.get('id')} ({d.get('control_key')}) đã hết hạn rà soát TTL ({ttl_val}s). "
+                            f"Wazuh AR không tự đảo ngược — đã tạo đề xuất chờ người xác nhận (Ảnh hưởng: {impacted_str})."
+                        ),
+                        case_id=d.get("source_case_id") or d.get("case_id", ""),
+                        decision_id=d.get("id", ""),
+                        now_ts=ts,
+                    )
 
     # 6. Cập nhật control_cases_detail và room_id liên kết
     for d in decisions:
@@ -2544,10 +2593,12 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
                 existing_active["ttl_seconds"] = ttl_seconds
                 existing_active["expires_at_ts"] = exp_ts
                 existing_active["expires_at"] = exp_str
+                existing_active.pop("ttl_proposal_handled_exp_ts", None)
             elif payload.get("ttl_seconds") is not None:
                 existing_active["ttl_seconds"] = 0
                 existing_active["expires_at_ts"] = None
                 existing_active["expires_at"] = None
+                existing_active.pop("ttl_proposal_handled_exp_ts", None)
             _refresh_decision_control_cases_locked(existing_active, extra_case_ids=[case_id] if case_id else None)
             if case_id and case_id not in room.setdefault("case_ids", []) and get_case_by_id(case_id):
                 room["case_ids"].append(case_id)
@@ -2727,6 +2778,14 @@ def reject_revert_proposal(
 
         dec["pending_revert_proposal"] = None
         ts, _ = _now_and_str()
+        act_type = str(dec.get("action_type") or "").strip().upper()
+        if act_type not in AUTO_REVERT_TTL_ACTION_TYPES and dec.get("expires_at_ts") is not None:
+            try:
+                if float(dec["expires_at_ts"]) <= ts:
+                    dec["expires_at_ts"] = None
+                    dec["expires_at"] = None
+            except (TypeError, ValueError):
+                pass
         _record_control_audit(
             "REVERT_PROPOSAL_REJECTED",
             dec,
@@ -2781,6 +2840,7 @@ def revert_tactical_decision(
         dec["drift_status"] = "REVERTED_BY_OPERATOR"
         dec["reverted_by"] = actor or "SOC Commander"
         dec["pending_revert_proposal"] = None
+        dec.pop("ttl_proposal_handled_exp_ts", None)
         dec["revert_result"] = rev_msg
         dec["revert_reason"] = clean_reason
         dec["reverted_at"] = time_str
@@ -2854,6 +2914,7 @@ def reapply_tactical_decision(
         dec["expired"] = False
         dec["drift_status"] = "SYNCED"
         dec["pending_revert_proposal"] = None
+        dec.pop("ttl_proposal_handled_exp_ts", None)
         dec["ttl_seconds"] = ttl
         dec["expires_at_ts"] = exp_ts
         dec["expires_at"] = exp_str
