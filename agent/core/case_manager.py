@@ -8,11 +8,14 @@ from typing import Optional, Dict, List, Any, Tuple
 from core.models import is_empty_file_hash
 from web.state import STATE, log_event, save_persistent_state, format_vn_time
 
-CASE_IDLE_TIMEOUT_SECONDS = int(os.getenv("SOC_CASE_IDLE_TIMEOUT", "1800"))     # 30 phút không có alert mới
-CASE_MAX_DURATION_SECONDS = int(os.getenv("SOC_CASE_MAX_DURATION", "14400"))   # Trần 4 giờ cho mỗi case
-CASE_ANALYZING_TIMEOUT_SECONDS = int(os.getenv("SOC_CASE_ANALYZING_TIMEOUT", "90"))  # Tự mở khóa nếu SLM treo > 90s
-LINK_TIME_WINDOW_SECONDS = int(os.getenv("SOC_CASE_LINK_WINDOW", "1800"))      # Cửa sổ liên kết 30 phút Mạng -> Endpoint
-SLM_ALERT_MILESTONES = {10, 25, 50}
+CASE_IDLE_TIMEOUT_SECONDS = int(os.getenv("SOC_CASE_IDLE_TIMEOUT", "1800"))            # 30 phút cho Network
+ENDPOINT_CASE_IDLE_TIMEOUT_SECONDS = int(os.getenv("SOC_ENDPOINT_CASE_IDLE_TIMEOUT", "600"))  # 10 phút cho Endpoint
+CASE_MAX_DURATION_SECONDS = int(os.getenv("SOC_CASE_MAX_DURATION", "14400"))          # Trần 4 giờ cho mỗi case
+CASE_ANALYZING_TIMEOUT_SECONDS = int(os.getenv("SOC_CASE_ANALYZING_TIMEOUT", "90"))   # Tự mở khóa nếu SLM treo > 90s
+LINK_TIME_WINDOW_SECONDS = int(os.getenv("SOC_CASE_LINK_WINDOW", "1800"))             # Cửa sổ liên kết 30 phút Mạng -> Endpoint
+SLM_BURST_WINDOW_SECONDS = int(os.getenv("SOC_SLM_BURST_WINDOW", "60"))               # Cửa sổ đo đột biến tần suất
+SLM_BURST_THRESHOLD = int(os.getenv("SOC_SLM_BURST_THRESHOLD", "10"))                 # Số alert tối thiểu trong cửa sổ để kích hoạt burst
+SLM_BURST_COOLDOWN_SECONDS = int(os.getenv("SOC_SLM_BURST_COOLDOWN", "120"))          # Giãn cách giữa 2 lần đánh giá burst
 MAX_INCIDENT_ALERTS_PER_CASE = 200
 MAX_STORED_CASES = 100
 MAX_STORED_INCIDENTS = 50
@@ -400,7 +403,7 @@ def evaluate_and_escalate_severity(
 
 
 def close_expired_cases(now_ts: Optional[float] = None) -> int:
-    """Đóng các Case vượt quá Idle timeout (30 phút) hoặc Trần thời lượng (4 giờ)."""
+    """Đóng các Case vượt quá Idle timeout (10p Endpoint / 30p Network) hoặc Trần thời lượng (4 giờ)."""
     ts = now_ts if now_ts is not None else time.time()
     closed_count = 0
     with _CASE_LOCK:
@@ -409,12 +412,17 @@ def close_expired_cases(now_ts: Optional[float] = None) -> int:
                 continue
             last_ts = float(c.get("last_alert_ts", ts) or ts)
             created_ts = float(c.get("created_at_ts", ts) or ts)
+            idle_limit = (
+                ENDPOINT_CASE_IDLE_TIMEOUT_SECONDS
+                if str(c.get("domain", "")).upper() == "ENDPOINT"
+                else CASE_IDLE_TIMEOUT_SECONDS
+            )
 
-            if (ts - last_ts) >= CASE_IDLE_TIMEOUT_SECONDS:
+            if (ts - last_ts) >= idle_limit:
                 c["status"] = "CLOSED"
                 c["is_analyzing"] = False
                 c["closed_at"] = _format_ts(ts)
-                c["close_reason"] = "Idle timeout (30 phút không có cảnh báo mới)"
+                c["close_reason"] = f"Idle timeout ({max(1, int(idle_limit // 60))} phút không có cảnh báo mới)"
                 closed_count += 1
             elif (ts - created_ts) >= CASE_MAX_DURATION_SECONDS:
                 c["status"] = "CLOSED"
@@ -597,6 +605,10 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         rule_id = str(alert_summary.get("rule_id") or "").strip()
         level = int(alert_summary.get("level", 0) or 0)
         primary_hash = str(alert_summary.get("primary_hash") or "").strip().lower()
+        file_path_raw = str(alert_summary.get("file_path") or "").strip()
+        file_path_norm = file_path_raw.lower()
+        proc_raw = str(alert_summary.get("process_name") or "").strip()
+        proc_norm = proc_raw.lower()
         encoded_payload = str(alert_summary.get("encoded_payload") or "").strip()
         mitre_codes = _extract_mitre_codes(alert_summary.get("mitre") or alert_summary.get("mitre_ids"))
 
@@ -617,13 +629,15 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         previous_fp_id = None
 
         # Kiểm tra quy tắc Case FP: Không âm thầm gộp alert bất thường mới vào Case FP
-        is_nonempty_hash = bool(primary_hash and not is_empty_file_hash(primary_hash))
+        is_empty_hash = is_empty_file_hash(primary_hash)
+        is_nonempty_hash = bool(primary_hash and not is_empty_hash)
         if active_case and str(active_case.get("verdict", "")).upper() == "FALSE POSITIVE":
             is_new_rule = bool(rule_id and rule_id not in active_case.get("seen_rule_ids", []))
             is_new_mitre = any(m not in active_case.get("seen_mitre_ids", []) for m in mitre_codes)
             is_new_hash = bool(is_nonempty_hash and primary_hash not in active_case.get("seen_hashes", []))
+            is_new_process = bool(proc_norm and proc_norm not in active_case.get("seen_processes", []))
             is_anomalous_level = level >= 6 or level > int(active_case.get("max_level", 0) or 0)
-            if is_new_rule or is_new_mitre or is_new_hash or is_anomalous_level:
+            if is_new_rule or is_new_mitre or is_new_hash or is_new_process or is_anomalous_level:
                 active_case["status"] = "CLOSED"
                 active_case["is_analyzing"] = False
                 active_case["closed_at"] = _format_ts(ts)
@@ -678,11 +692,16 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
                 "seen_rule_ids": [],
                 "seen_mitre_ids": [],
                 "seen_hashes": [],
+                "seen_file_paths": [],
+                "seen_processes": [],
                 "seen_payloads": [],
                 "mitre_tags": [],
                 "ti_summary": None,
+                "ti_entries": [],
                 "actions_taken": [],
                 "summary": "",
+                "summary_verdict_rank": 0,
+                "analysis_history": [],
                 "analyst_note": "",
                 "next_alert_seq": 0,
                 "related_case_ids": [],
@@ -706,11 +725,15 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         seen_rules = active_case.setdefault("seen_rule_ids", [])
         seen_mitres = active_case.setdefault("seen_mitre_ids", [])
         seen_hashes = active_case.setdefault("seen_hashes", [])
+        seen_file_paths = active_case.setdefault("seen_file_paths", [])
+        seen_processes = active_case.setdefault("seen_processes", [])
         seen_payloads = active_case.setdefault("seen_payloads", [])
 
         has_new_rule = bool(rule_id and rule_id not in seen_rules)
         has_new_mitre = any(m not in seen_mitres for m in mitre_codes)
         has_new_hash = bool(is_nonempty_hash and primary_hash not in seen_hashes)
+        has_new_file_path = bool(file_path_norm and file_path_norm not in seen_file_paths and not is_empty_hash)
+        has_new_process = bool(proc_norm and proc_norm not in seen_processes)
         has_new_payload = bool(encoded_payload and encoded_payload not in seen_payloads)
         has_higher_level = level > int(active_case.get("max_level", 0) or 0)
 
@@ -733,6 +756,10 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
                 seen_mitres.append(m)
         if is_nonempty_hash and primary_hash not in seen_hashes:
             seen_hashes.append(primary_hash)
+        if file_path_norm and not is_empty_hash and file_path_norm not in seen_file_paths:
+            seen_file_paths.append(file_path_norm)
+        if proc_norm and proc_norm not in seen_processes:
+            seen_processes.append(proc_norm)
         if encoded_payload and encoded_payload not in seen_payloads:
             seen_payloads.append(encoded_payload)
 
@@ -761,12 +788,18 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
             novelty_reasons.append(f"MITRE mới ({','.join(mitre_codes)})")
         if has_new_hash:
             novelty_reasons.append(f"Hash mới ({primary_hash[:12]}...)")
+        if has_new_file_path:
+            short_fp = file_path_raw.replace("\\", "/").rsplit("/", 1)[-1] or file_path_raw
+            novelty_reasons.append(f"Tệp mới ({short_fp})")
+        if has_new_process:
+            short_proc = proc_raw.replace("\\", "/").rsplit("/", 1)[-1] or proc_raw
+            novelty_reasons.append(f"Tiến trình mới ({short_proc})")
         if has_new_payload:
             novelty_reasons.append("Payload mã hóa mới")
         if has_higher_level:
             novelty_reasons.append(f"Mức độ tăng lên level {level}")
 
-        # Quyết định gọi SLM (Qwen) - Chống kẹt SLM: 0 và không nuốt tình tiết mới
+        # Quyết định gọi SLM (Qwen) - Chống kẹt SLM: 0 và kích hoạt theo Information Gain / Burst
         should_call_slm = False
         slm_reason = "Alert trùng lặp cùng loại — chỉ tăng bộ đếm"
         pending_reason = active_case.get("pending_slm_reason")
@@ -793,18 +826,26 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
             should_call_slm = True
             slm_reason = pending_reason
             active_case.pop("pending_slm_reason", None)
-        elif (
-            active_case["alert_count"] in SLM_ALERT_MILESTONES
-            and str(active_case.get("verdict", "")).upper() != "TRUE POSITIVE"
-        ):
-            should_call_slm = True
-            slm_reason = f"Đạt ngưỡng kiểm tra {active_case['alert_count']} alerts"
+        elif str(active_case.get("verdict", "")).upper() in ("UNKNOWN", "SUSPICIOUS"):
+            recent_burst_count = sum(
+                1 for a in inc_alerts
+                if (ts - float(a.get("captured_at_ts", 0) or 0)) <= SLM_BURST_WINDOW_SECONDS
+            )
+            last_burst_ts = float(active_case.get("last_burst_slm_ts", 0) or 0)
+            if (
+                recent_burst_count >= SLM_BURST_THRESHOLD
+                and (ts - last_burst_ts) >= SLM_BURST_COOLDOWN_SECONDS
+            ):
+                should_call_slm = True
+                slm_reason = f"Đột biến tần suất ({recent_burst_count} alerts trong {SLM_BURST_WINDOW_SECONDS}s)"
+                active_case["last_burst_slm_ts"] = ts
 
         evaluate_and_escalate_severity(active_case)
         _recompute_case_stats()
 
         return {
             "case": active_case,
+            "alert_id": new_alert_id,
             "is_new_case": is_new_case,
             "should_call_slm": should_call_slm,
             "reason": slm_reason,
@@ -975,6 +1016,53 @@ def correlate_cross_domain_cases(now_ts: Optional[float] = None) -> List[Dict[st
         return linked_incidents
 
 
+def _split_dedup_ti(raw: Optional[str]) -> List[str]:
+    """Tách chuỗi Threat Intelligence theo dấu `|` và loại bỏ phần tử trùng lặp."""
+    parts: List[str] = []
+    seen = set()
+    for chunk in str(raw or "").split("|"):
+        clean = chunk.strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            parts.append(clean)
+    return parts
+
+
+def _find_matching_alert_for_analysis(
+    alerts: List[Dict[str, Any]],
+    alert_id: Optional[str] = None,
+    file_path: Optional[str] = None,
+    primary_hash: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Tìm alert khớp với lượt phân tích SLM để gắn metadata phán quyết riêng."""
+    clean_aid = str(alert_id or "").strip()
+    if clean_aid:
+        for a in reversed(alerts):
+            if isinstance(a, dict) and str(a.get("alert_id") or "").strip() == clean_aid:
+                return a
+
+    fp_low = str(file_path or "").strip().lower()
+    hash_low = str(primary_hash or "").strip().lower()
+    if not fp_low and not hash_low:
+        return None
+
+    for a in reversed(alerts):
+        if not isinstance(a, dict):
+            continue
+        a_fp = str(a.get("file_path") or "").strip().lower()
+        a_hash = str(a.get("primary_hash") or "").strip().lower()
+        if fp_low and hash_low and a_fp == fp_low and a_hash == hash_low:
+            return a
+    for a in reversed(alerts):
+        if not isinstance(a, dict):
+            continue
+        a_fp = str(a.get("file_path") or "").strip().lower()
+        a_hash = str(a.get("primary_hash") or "").strip().lower()
+        if (hash_low and a_hash == hash_low) or (fp_low and a_fp == fp_low):
+            return a
+    return None
+
+
 def finalize_case_analysis(
     case_id: str,
     verdict: str,
@@ -984,8 +1072,13 @@ def finalize_case_analysis(
     has_blocked_ip: bool = False,
     endpoint_response: Optional[str] = None,
     reset_verdict_history: bool = False,
+    alert_id: Optional[str] = None,
+    file_path: Optional[str] = None,
+    primary_hash: Optional[str] = None,
+    process_name: Optional[str] = None,
+    alert_title: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Cập nhật kết quả phân tích SLM vào Case theo quy tắc Worst-Verdict và tự liên kết Kill-Chain."""
+    """Cập nhật kết quả phân tích SLM vào Case theo Worst-Verdict, không đè summary nặng hơn và lưu đủ từng lượt SLM."""
     with _CASE_LOCK:
         case = get_case_by_id(case_id)
         if not case:
@@ -1000,8 +1093,18 @@ def finalize_case_analysis(
         norm_verdict = str(verdict or "UNKNOWN").strip().upper()
         if reset_verdict_history:
             case["verdict_history"] = [norm_verdict]
+            case["analysis_history"] = []
+            case["ti_entries"] = []
+            case["ti_summary"] = None
+            case["summary"] = ""
+            case["summary_verdict_rank"] = 0
         else:
             case.setdefault("verdict_history", []).append(norm_verdict)
+            if "summary_verdict_rank" not in case:
+                existing_verdict = str(case.get("verdict") or "").strip().upper()
+                case["summary_verdict_rank"] = VERDICT_RANK.get(existing_verdict, 0) if case.get("summary") else 0
+            if "ti_entries" not in case:
+                case["ti_entries"] = _split_dedup_ti(case.get("ti_summary"))
         case["verdict"] = compute_worst_verdict(case["verdict_history"])
 
         if mitre_tags:
@@ -1013,11 +1116,51 @@ def finalize_case_analysis(
                 if code not in case.setdefault("seen_mitre_ids", []):
                     case["seen_mitre_ids"].append(code)
 
-        if ti_summary:
-            case["ti_summary"] = ti_summary
+        single_ti_parts = _split_dedup_ti(ti_summary)
+        clean_single_ti = " | ".join(single_ti_parts)
+        ti_entries = case.setdefault("ti_entries", [])
+        for part in single_ti_parts:
+            if part not in ti_entries:
+                ti_entries.append(part)
+        if len(ti_entries) > 20:
+            del ti_entries[:-20]
+        if ti_entries:
+            case["ti_summary"] = " | ".join(ti_entries)
 
-        if summary_text:
+        new_rank = VERDICT_RANK.get(norm_verdict, 0)
+        cur_rank = int(case.get("summary_verdict_rank", 0) or 0)
+        if summary_text and (not case.get("summary") or new_rank >= cur_rank):
             case["summary"] = summary_text
+            case["summary_verdict_rank"] = new_rank
+
+        hist = case.setdefault("analysis_history", [])
+        hist.append({
+            "seq": len(hist) + 1,
+            "time": _format_ts(now_ts),
+            "ts": now_ts,
+            "alert_id": str(alert_id or "").strip(),
+            "title": str(alert_title or "").strip(),
+            "file_path": str(file_path or "").strip(),
+            "primary_hash": str(primary_hash or "").strip().lower(),
+            "process_name": str(process_name or "").strip(),
+            "verdict": norm_verdict,
+            "ti_summary": clean_single_ti,
+            "endpoint_response": str(endpoint_response or "").strip(),
+            "summary": summary_text or "",
+        })
+        if len(hist) > 20:
+            del hist[:-20]
+
+        matched_alert = _find_matching_alert_for_analysis(
+            case.get("incident_alerts") or [],
+            alert_id=alert_id,
+            file_path=file_path,
+            primary_hash=primary_hash,
+        )
+        if isinstance(matched_alert, dict):
+            matched_alert["ai_verdict"] = norm_verdict
+            matched_alert["ai_ti_summary"] = clean_single_ti
+            matched_alert["ai_analyzed_at"] = _format_ts(now_ts)
 
         actions = case.setdefault("actions_taken", [])
         if has_blocked_ip and case.get("src_ip") and case["src_ip"] != "unknown":

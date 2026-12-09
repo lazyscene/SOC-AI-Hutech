@@ -55,11 +55,13 @@ def run_agent_loop(alert_summary: dict):
         case_obj = get_case_by_id(replay_case_id)
         should_call_slm = True
         slm_reason = alert_summary.get("_followup_reason") or f"Replay kiểm toán {replay_case_id}"
+        current_alert_id = alert_summary.get("alert_id")
     else:
         case_info = ingest_alert_into_case(alert_summary)
         case_obj = case_info["case"]
         should_call_slm = case_info["should_call_slm"]
         slm_reason = case_info["reason"]
+        current_alert_id = case_info.get("alert_id")
 
     if not should_call_slm:
         log_event(
@@ -194,6 +196,39 @@ def run_agent_loop(alert_summary: dict):
         )
         if memory_ctx:
             user_prompt += f"\n{memory_ctx}"
+        if is_endpoint_event and not reset_verdict_history and case_obj.get("analysis_history"):
+            prior_artifacts = []
+            seen_prior = set()
+            cur_fp_low = str(file_path or "").strip().lower()
+            cur_proc_low = str(process_name or "").strip().lower()
+            for hist_item in case_obj.get("analysis_history", []):
+                if not isinstance(hist_item, dict):
+                    continue
+                h_aid = str(hist_item.get("alert_id") or "").strip()
+                if current_alert_id and h_aid == str(current_alert_id).strip():
+                    continue
+                h_fp = str(hist_item.get("file_path") or "").strip()
+                h_proc = str(hist_item.get("process_name") or "").strip()
+                h_title = str(hist_item.get("title") or "").strip()
+                if not current_alert_id and h_fp.lower() == cur_fp_low and h_proc.lower() == cur_proc_low:
+                    continue
+                desc = ", ".join(p for p in [f"file={h_fp}" if h_fp else "", f"proc={h_proc}" if h_proc else ""] if p) or h_title
+                if not desc:
+                    continue
+                label = f"{h_aid} ({desc})" if h_aid else desc
+                if label not in seen_prior:
+                    seen_prior.add(label)
+                    prior_artifacts.append(label)
+                if len(prior_artifacts) >= 3:
+                    break
+            if prior_artifacts:
+                target_artifact = file_path or process_name or alert_summary.get("title") or "canh bao hien tai"
+                user_prompt += (
+                    f"\n[Pham vi phan tich doc lap trong {case_obj['id']}]: Luot nay CHI danh gia rieng cho "
+                    f"'{target_artifact}' (Alert ID: {current_alert_id or 'N/A'}). "
+                    f"Cac thuc the da ghi nhan truoc do trong cung Case: {'; '.join(prior_artifacts)}. "
+                    f"Hay phan tich DOC LAP theo bang chung cua rieng canh bao nay (KHONG suy dien tu thuc the khac neu khong co bang chung lien ket tien trinh/lenh/hash) va ghi ro ten tep/tien trinh dang danh gia trong tieu de ket luan."
+                )
         if pre_enriched_hash_result:
             user_prompt += f"\n[Ket qua Threat Intelligence kiem tra ma hash {primary_hash}]: {pre_enriched_hash_result}"
         if phase1_info and phase1_info.get("executed"):
@@ -490,6 +525,11 @@ def run_agent_loop(alert_summary: dict):
             has_blocked_ip=has_blocked_ip,
             endpoint_response=endpoint_response_summary,
             reset_verdict_history=reset_verdict_history,
+            alert_id=current_alert_id,
+            file_path=file_path,
+            primary_hash=primary_hash,
+            process_name=process_name,
+            alert_title=alert_summary.get("title"),
         )
 
         log_event("VERDICT", f"[{case_obj['id']}][{verdict}] {final_text[:120]}...")

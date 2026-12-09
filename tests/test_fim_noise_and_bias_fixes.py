@@ -2,6 +2,7 @@
 
 import os
 import sys
+import time
 import unittest
 from collections import deque
 from unittest.mock import patch
@@ -13,10 +14,10 @@ AGENT_DIR = os.path.join(REPO_ROOT, "agent")
 if AGENT_DIR not in sys.path:
     sys.path.insert(0, AGENT_DIR)
 
-from core.case_manager import finalize_case_analysis, ingest_alert_into_case  # noqa: E402
+from core.case_manager import close_expired_cases, finalize_case_analysis, ingest_alert_into_case  # noqa: E402
 from core.controller import replay_case_alerts, run_agent_loop  # noqa: E402
 from core.models import EMPTY_FILE_HASHES, is_empty_file_hash  # noqa: E402
-from core.parsers import parse_verdict  # noqa: E402
+from core.parsers import extract_ti_summary, parse_verdict  # noqa: E402
 from core.safety_gate import reset_safety_rate_limits  # noqa: E402
 from tools.threat_intel_tools import TI_CACHE, tool_check_file_hash  # noqa: E402
 from watchers.tailers import last_alert_time, process_alert_event  # noqa: E402
@@ -449,6 +450,334 @@ class TestFimNoiseAndBiasFixes(unittest.TestCase):
             self.assertIsNotNone(res_kept)
             self.assertEqual(res_kept.file_path, "/home/server/Documents/script.sh")
             self.assertTrue(mock_thread.called)
+
+    def test_mixed_tp_and_unknown_preserves_tp_summary_accumulates_ti_and_replays_cleanly(self):
+        nc_hash = "e8fbec25db4f9d95b5e8f41cca51a4b32be8674a4dea7a45b6f7aeb22dbc38db"
+        unk_hash = "4a04416af039741046254f4365a9d1caa6432812da29215586ba6fa915765250"
+
+        r1 = ingest_alert_into_case(
+            {
+                "source": "Wazuh FIM (syscheck)",
+                "rule_id": "554",
+                "level": 5,
+                "title": "File added to the system.",
+                "agent": "victim-windows-10",
+                "agent_id": "003",
+                "src_ip": "unknown",
+                "agent_ip": "192.168.45.17",
+                "victim_ip": "192.168.45.17",
+                "file_path": r"c:\users\victim2\desktop\nc.exe",
+                "event_type": "added",
+                "primary_hash": nc_hash,
+            },
+            now_ts=1700002000.0,
+        )
+        case_obj = r1["case"]
+        case_id = case_obj["id"]
+        finalize_case_analysis(
+            case_id,
+            verdict="TRUE POSITIVE",
+            ti_summary="[TI Hash] CIRCL KnownMalicious (malshare.com). Verdict: MALICIOUS",
+            summary_text="- Phan quyet: TRUE POSITIVE\n- Nguyen nhan: Phat hien nc.exe doc hai.",
+            endpoint_response="Phase 1 + Phase 2 release_isolation",
+            alert_id=r1["alert_id"],
+            file_path=r"c:\users\victim2\desktop\nc.exe",
+            primary_hash=nc_hash,
+            alert_title="File added to the system.",
+        )
+
+        r2 = ingest_alert_into_case(
+            {
+                "source": "Wazuh FIM (syscheck)",
+                "rule_id": "554",
+                "level": 5,
+                "title": "File added to the system.",
+                "agent": "victim-windows-10",
+                "agent_id": "003",
+                "src_ip": "unknown",
+                "agent_ip": "192.168.45.17",
+                "victim_ip": "192.168.45.17",
+                "file_path": r"c:\users\victim2\downloads\malware.exe",
+                "event_type": "added",
+                "primary_hash": unk_hash,
+            },
+            now_ts=1700002090.0,
+        )
+        self.assertTrue(r2["should_call_slm"])
+        finalize_case_analysis(
+            case_id,
+            verdict="UNKNOWN",
+            ti_summary="[TI Hash] Hash chua tung xuat hien tren CIRCL/HybridAnalysis/VT va MISP (404 Not Found). Verdict: UNKNOWN",
+            summary_text="- Phan quyet: UNKNOWN\n- Nguyen nhan: malware.exe chua co bang chung doc hai.",
+            alert_id=r2["alert_id"],
+            file_path=r"c:\users\victim2\downloads\malware.exe",
+            primary_hash=unk_hash,
+            alert_title="File added to the system.",
+        )
+
+        self.assertEqual(case_obj["verdict"], "TRUE POSITIVE")
+        self.assertIn("nc.exe doc hai", case_obj["summary"])
+        self.assertNotIn("malware.exe chua co bang chung", case_obj["summary"])
+        self.assertIn("CIRCL KnownMalicious", case_obj["ti_summary"])
+        self.assertIn("404 Not Found", case_obj["ti_summary"])
+        self.assertEqual(len(case_obj["analysis_history"]), 2)
+        self.assertEqual([h["verdict"] for h in case_obj["analysis_history"]], ["TRUE POSITIVE", "UNKNOWN"])
+        self.assertEqual(case_obj["incident_alerts"][0]["ai_verdict"], "TRUE POSITIVE")
+        self.assertEqual(case_obj["incident_alerts"][1]["ai_verdict"], "UNKNOWN")
+
+        def replay_ti(file_hash):
+            if file_hash == nc_hash:
+                return "[TI Hash] CIRCL KnownMalicious (malshare.com). Verdict: MALICIOUS"
+            return "[TI Hash] Hash chua tung xuat hien tren CIRCL/HybridAnalysis/VT va MISP (404 Not Found). Verdict: UNKNOWN"
+
+        call_idx = {"n": 0}
+
+        def replay_llm(messages, tools=None):
+            call_idx["n"] += 1
+            if call_idx["n"] == 1:
+                return {"message": {"role": "assistant", "content": "- Phan quyet: TRUE POSITIVE\n- Nguyen nhan: nc.exe replay doc hai."}}
+            return {"message": {"role": "assistant", "content": "- Phan quyet: UNKNOWN\n- Nguyen nhan: malware.exe replay unknown."}}
+
+        with patch("core.controller.tool_check_file_hash", side_effect=replay_ti), \
+             patch("core.controller.validate_target_agent", return_value=(False, "unit_test")), \
+             patch("core.controller.call_ollama", side_effect=replay_llm), \
+             patch("core.controller.save_persistent_state"), \
+             patch("core.case_manager.save_persistent_state"):
+            replayed = replay_case_alerts(case_id)
+
+        self.assertEqual(replayed, 2)
+        self.assertEqual(case_obj["verdict"], "TRUE POSITIVE")
+        self.assertIn("nc.exe replay doc hai", case_obj["summary"])
+        self.assertEqual(len(case_obj["analysis_history"]), 2)
+        self.assertIn("CIRCL KnownMalicious", case_obj["ti_summary"])
+        self.assertIn("404 Not Found", case_obj["ti_summary"])
+
+    def test_endpoint_uses_shorter_idle_timeout_than_network(self):
+        t0 = 1700010000.0
+        ep_res = ingest_alert_into_case(
+            {
+                "source": "Wazuh FIM (syscheck)",
+                "rule_id": "554",
+                "level": 5,
+                "title": "File added.",
+                "agent": "victim-windows-10",
+                "agent_id": "003",
+                "src_ip": "unknown",
+                "victim_ip": "192.168.45.17",
+                "file_path": r"C:\Users\victim2\Downloads\a.bin",
+                "primary_hash": "a" * 64,
+            },
+            now_ts=t0,
+        )
+        net_res = ingest_alert_into_case(
+            {
+                "source": "pfSense / Suricata Syslog",
+                "rule_id": "100200",
+                "level": 7,
+                "title": "Nmap scan",
+                "src_ip": "192.168.63.140",
+                "victim_ip": "192.168.214.10",
+            },
+            now_ts=t0,
+        )
+
+        closed_at_700s = close_expired_cases(now_ts=t0 + 700.0)
+        self.assertEqual(closed_at_700s, 1)
+        self.assertEqual(ep_res["case"]["status"], "CLOSED")
+        self.assertEqual(net_res["case"]["status"], "OPEN")
+
+        closed_at_1900s = close_expired_cases(now_ts=t0 + 1900.0)
+        self.assertEqual(closed_at_1900s, 1)
+        self.assertEqual(net_res["case"]["status"], "CLOSED")
+
+    def test_novelty_file_process_and_burst_replace_blind_milestones(self):
+        t0 = 1700020000.0
+        first = ingest_alert_into_case(
+            {
+                "source": "Wazuh FIM (syscheck)",
+                "rule_id": "554",
+                "level": 5,
+                "title": "File added.",
+                "agent": "victim-windows-10",
+                "agent_id": "003",
+                "src_ip": "unknown",
+                "victim_ip": "192.168.45.17",
+                "file_path": r"C:\Users\victim2\Downloads\same.bin",
+                "primary_hash": "b" * 64,
+            },
+            now_ts=t0,
+        )
+        c_ep = first["case"]
+        c_ep["slm_calls"] = 1
+        c_ep["verdict"] = "UNKNOWN"
+
+        # New file_path (with empty process) -> triggers SLM
+        new_fp = ingest_alert_into_case(
+            {
+                "source": "Wazuh FIM (syscheck)",
+                "rule_id": "554",
+                "level": 5,
+                "title": "File added.",
+                "agent": "victim-windows-10",
+                "agent_id": "003",
+                "src_ip": "unknown",
+                "victim_ip": "192.168.45.17",
+                "file_path": r"C:\Users\victim2\Downloads\other.bin",
+                "primary_hash": "b" * 64,
+            },
+            now_ts=t0 + 10.0,
+        )
+        self.assertTrue(new_fp["should_call_slm"])
+
+        # New process_name -> triggers SLM
+        new_proc = ingest_alert_into_case(
+            {
+                "source": "Wazuh SIEM",
+                "rule_id": "554",
+                "level": 5,
+                "title": "Process launched.",
+                "agent": "victim-windows-10",
+                "agent_id": "003",
+                "src_ip": "unknown",
+                "victim_ip": "192.168.45.17",
+                "file_path": r"C:\Users\victim2\Downloads\other.bin",
+                "process_name": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "primary_hash": "b" * 64,
+            },
+            now_ts=t0 + 20.0,
+        )
+        self.assertTrue(new_proc["should_call_slm"])
+
+        # Slow trickle of 12 identical alerts spaced >60s apart (no burst) must NOT trigger blind milestone #10
+        slow_net = ingest_alert_into_case(
+            {
+                "source": "pfSense / Suricata Syslog",
+                "rule_id": "100200",
+                "level": 5,
+                "title": "Periodic beacon",
+                "src_ip": "192.168.63.177",
+                "victim_ip": "192.168.214.10",
+            },
+            now_ts=t0,
+        )
+        slow_net["case"]["slm_calls"] = 1
+        slow_net["case"]["verdict"] = "UNKNOWN"
+        for i in range(1, 12):
+            step = ingest_alert_into_case(
+                {
+                    "source": "pfSense / Suricata Syslog",
+                    "rule_id": "100200",
+                    "level": 5,
+                    "title": "Periodic beacon",
+                    "src_ip": "192.168.63.177",
+                    "victim_ip": "192.168.214.10",
+                },
+                now_ts=t0 + i * 70.0,
+            )
+            self.assertFalse(step["should_call_slm"])
+
+        # Fast burst (>=10 alerts within 60s) on UNKNOWN Case MUST trigger once, then respect cooldown
+        burst_net = ingest_alert_into_case(
+            {
+                "source": "pfSense / Suricata Syslog",
+                "rule_id": "100200",
+                "level": 5,
+                "title": "Sudden flood",
+                "src_ip": "192.168.63.178",
+                "victim_ip": "192.168.214.10",
+            },
+            now_ts=t0,
+        )
+        burst_net["case"]["slm_calls"] = 1
+        burst_net["case"]["verdict"] = "UNKNOWN"
+        triggered = []
+        for i in range(1, 13):
+            b_step = ingest_alert_into_case(
+                {
+                    "source": "pfSense / Suricata Syslog",
+                    "rule_id": "100200",
+                    "level": 5,
+                    "title": "Sudden flood",
+                    "src_ip": "192.168.63.178",
+                    "victim_ip": "192.168.214.10",
+                },
+                now_ts=t0 + i * 2.0,
+            )
+            if b_step["should_call_slm"]:
+                triggered.append(i)
+        self.assertEqual(len(triggered), 1)
+
+    def test_followup_endpoint_prompt_adds_neutral_scope_without_verdict_leak(self):
+        h1 = "c" * 64
+        h2 = "d" * 64
+        r1 = ingest_alert_into_case(
+            {
+                "source": "Wazuh FIM (syscheck)",
+                "rule_id": "554",
+                "level": 5,
+                "title": "File added.",
+                "agent": "victim-windows-10",
+                "agent_id": "003",
+                "src_ip": "unknown",
+                "victim_ip": "192.168.45.17",
+                "file_path": r"C:\Users\victim2\Desktop\nc.exe",
+                "primary_hash": h1,
+            },
+            now_ts=time.time() - 30.0,
+        )
+        finalize_case_analysis(
+            r1["case"]["id"],
+            verdict="TRUE POSITIVE",
+            summary_text="- Phan quyet: TRUE POSITIVE",
+            alert_id=r1["alert_id"],
+            file_path=r"C:\Users\victim2\Desktop\nc.exe",
+            primary_hash=h1,
+        )
+
+        captured_prompts = []
+
+        def fake_ollama(messages, tools=None):
+            captured_prompts.append(messages[1]["content"])
+            return {"message": {"role": "assistant", "content": "- Phan quyet: UNKNOWN\n- Nguyen nhan: Tep moi."}}
+
+        with patch("core.controller.tool_check_file_hash", return_value="[TI Hash] 404 Not Found. Verdict: UNKNOWN"), \
+             patch("core.controller.validate_target_agent", return_value=(False, "unit_test")), \
+             patch("core.controller.call_ollama", side_effect=fake_ollama), \
+             patch("core.controller.save_persistent_state"), \
+             patch("core.case_manager.save_persistent_state"):
+            run_agent_loop(
+                {
+                    "source": "Wazuh FIM (syscheck)",
+                    "rule_id": "554",
+                    "level": 5,
+                    "title": "File added.",
+                    "agent": "victim-windows-10",
+                    "agent_id": "003",
+                    "src_ip": "unknown",
+                    "agent_ip": "192.168.45.17",
+                    "victim_ip": "192.168.45.17",
+                    "file_path": r"C:\Users\victim2\Downloads\note.bin",
+                    "event_type": "added",
+                    "primary_hash": h2,
+                }
+            )
+
+        self.assertEqual(len(captured_prompts), 1)
+        prompt_text = captured_prompts[0]
+        self.assertIn("Pham vi phan tich doc lap", prompt_text)
+        self.assertIn(r"C:\Users\victim2\Downloads\note.bin", prompt_text)
+        self.assertIn(r"C:\Users\victim2\Desktop\nc.exe", prompt_text)
+        self.assertNotIn("Verdict hiện tại: TRUE POSITIVE", prompt_text)
+
+    def test_extract_ti_summary_deduplicates_identical_findings(self):
+        dup = "[TI Hash] Hash chua tung xuat hien tren CIRCL/HybridAnalysis/VT va MISP (404 Not Found). Verdict: UNKNOWN"
+        out = extract_ti_summary(
+            [
+                {"name": "tool_check_file_hash", "content": dup},
+                {"name": "tool_check_file_hash", "content": dup},
+            ]
+        )
+        self.assertEqual(out, dup)
 
 
 if __name__ == "__main__":

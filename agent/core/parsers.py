@@ -312,6 +312,13 @@ def extract_ti_summary(tool_history: list, preferred_ip: str = None) -> str:
             else:
                 ti_findings.append(content)
     chosen = preferred_findings if preferred_findings else ti_findings
-    if chosen:
-        return " | ".join(chosen[:2])
+    deduped = []
+    seen = set()
+    for entry in chosen:
+        clean_entry = entry.strip()
+        if clean_entry and clean_entry not in seen:
+            seen.add(clean_entry)
+            deduped.append(clean_entry)
+    if deduped:
+        return " | ".join(deduped[:3])
     return ""

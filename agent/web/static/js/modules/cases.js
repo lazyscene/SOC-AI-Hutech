@@ -781,13 +781,31 @@ function _collectCaseIocs(c) {
         items.push({ kind, mispType, value: clean, context: context || '' });
     };
 
+    const hashTiMap = {};
+    (c.analysis_history || []).forEach(h => {
+        if (h && h.primary_hash && h.ti_summary) {
+            hashTiMap[String(h.primary_hash).toLowerCase()] = h.ti_summary;
+        }
+    });
+    (c.incident_alerts || []).forEach(a => {
+        if (a && a.primary_hash && a.ai_ti_summary) {
+            hashTiMap[String(a.primary_hash).toLowerCase()] = a.ai_ti_summary;
+        }
+    });
+
     if (c.src_ip) pushItem('Attacker IP', 'ip-src', c.src_ip, 'Network source');
     (c.victim_ips || []).forEach(v => pushItem('Victim IP', null, v, `Target host (${c.domain || 'CASE'})`));
-    (c.seen_hashes || []).forEach(h => pushItem('File Hash', h.length === 32 ? 'md5' : 'sha256', h, c.ti_summary || 'Observed hash'));
+    (c.seen_hashes || []).forEach(h => {
+        const specificTi = hashTiMap[String(h || '').toLowerCase()];
+        pushItem('File Hash', h.length === 32 ? 'md5' : 'sha256', h, specificTi || c.ti_summary || 'Observed hash');
+    });
     (c.incident_alerts || []).forEach(a => {
         if (a.file_path) pushItem('File Path', null, a.file_path, `FIM ${a.event_type || 'event'} (${a.alert_id || ''})`);
         if (a.process_name) pushItem('Process', null, a.process_name, a.process_id ? `PID ${a.process_id}` : 'Execution');
-        if (a.primary_hash) pushItem('File Hash', a.primary_hash.length === 32 ? 'md5' : 'sha256', a.primary_hash, a.title || '');
+        if (a.primary_hash) {
+            const specificTi = a.ai_ti_summary || hashTiMap[String(a.primary_hash || '').toLowerCase()];
+            pushItem('File Hash', a.primary_hash.length === 32 ? 'md5' : 'sha256', a.primary_hash, specificTi || a.title || '');
+        }
     });
     (c.mitre_tags || c.seen_mitre_ids || []).forEach(m => pushItem('MITRE ATT&CK', null, m, 'Attack technique'));
     return items;
@@ -817,10 +835,14 @@ function renderCaseDetail(c, parentIncidents, force = false) {
         severity: c.severity,
         verdict: c.verdict,
         updated: c.updated_at,
+        slmCalls: Number(c.slm_calls || 0),
+        historyLen: (c.analysis_history || []).length,
+        summaryLen: (c.summary || '').length,
+        tiSummary: c.ti_summary || '',
         note: c.analyst_note || '',
         draftSaved: existingDraft?.savedAt || '',
         draftErr: existingDraft?.error || '',
-        alerts: alerts.map(a => `${a.alert_id}:${a.triage_status}:${a.note || ''}:${(a.tags || []).join(',')}`),
+        alerts: alerts.map(a => `${a.alert_id}:${a.triage_status}:${a.ai_verdict || ''}:${a.note || ''}:${(a.tags || []).join(',')}`),
         graph: c.attack_graph ? `${c.attack_graph.generated_at}:${c.attack_graph.generated_at_alert_count}` : '',
         rel: (c.related_case_ids || []).join(','),
         rooms: attachedRooms.map(r => `${r.id}:${r.name || ''}:${r.status || ''}`).join(','),
@@ -973,6 +995,44 @@ function renderCaseDetail(c, parentIncidents, force = false) {
     }
 }
 
+function _renderSlmAnalysisHistoryCard(history) {
+    if (!Array.isArray(history) || history.length <= 1) return '';
+    const rowsHtml = history.slice().reverse().map((item, idx) => {
+        const seqNum = Number(item.seq || (history.length - idx));
+        const targetText = item.file_path || item.process_name || item.title || 'Alert evaluation';
+        return `
+            <div class="rounded-md border border-border/80 bg-background/50 p-3 space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                        <span class="font-mono text-[11px] font-bold text-muted-foreground">#${seqNum}</span>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(item.verdict)}">${escapeHtml(item.verdict || 'UNKNOWN')}</span>
+                        ${item.alert_id ? `<span class="font-mono text-[11px] text-cyan-700 dark:text-cyan-300">${escapeHtml(item.alert_id)}</span>` : ''}
+                    </div>
+                    <span class="font-mono text-[11px] text-muted-foreground">${escapeHtml(item.time || '')}</span>
+                </div>
+                <div class="text-xs font-mono text-foreground/90 break-all">${escapeHtml(targetText)}</div>
+                ${item.ti_summary ? `<div class="text-[11px] font-mono text-muted-foreground break-words">${escapeHtml(item.ti_summary)}</div>` : ''}
+                ${item.endpoint_response ? `<div class="text-[11px] text-emerald-700 dark:text-emerald-300">${escapeHtml(item.endpoint_response)}</div>` : ''}
+                ${item.summary ? `
+                <details class="pt-1">
+                    <summary class="cursor-pointer text-[11px] text-cyan-700 dark:text-cyan-300 hover:underline">Xem báo cáo chi tiết lượt #${seqNum}</summary>
+                    <div class="mt-2 max-h-60 overflow-y-auto rounded border border-border/60 bg-card p-2.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words">${escapeHtml(item.summary)}</div>
+                </details>` : ''}
+            </div>
+        `;
+    }).join('');
+
+    return `
+        <div class="rounded-lg border border-border bg-card p-4 space-y-3">
+            <div class="flex items-center justify-between border-b border-border/70 pb-2">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Lịch sử phân tích theo từng lượt SLM (${history.length} lượt)</h3>
+                <span class="text-[11px] text-muted-foreground">Tóm tắt chính ở trên neo theo mức nặng nhất</span>
+            </div>
+            <div class="space-y-2.5">${rowsHtml}</div>
+        </div>
+    `;
+}
+
 function _renderCaseSummaryTab(c, existingDraft) {
     const draftText = existingDraft ? existingDraft.text : (c.analyst_note || '');
     const isDirty = Boolean(existingDraft?.dirty);
@@ -996,9 +1056,11 @@ function _renderCaseSummaryTab(c, existingDraft) {
         `<span class="px-2 py-0.5 rounded-md text-[11px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">${escapeHtml(act)}</span>`
     ).join(' ');
 
+    const historyCardHtml = _renderSlmAnalysisHistoryCard(c.analysis_history);
+
     return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div class="lg:col-span-7">
+            <div class="lg:col-span-7 space-y-4">
                 <div class="rounded-lg border border-border bg-card p-4 flex flex-col gap-2.5">
                     <div class="flex items-center justify-between border-b border-border/70 pb-2">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">AI Investigation Summary</h3>
@@ -1007,6 +1069,7 @@ function _renderCaseSummaryTab(c, existingDraft) {
                     <div id="case-ai-summary-scroll" data-case-id="${escapeHtml(c.id)}" class="max-h-[460px] lg:max-h-[540px] overflow-y-auto pr-2 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words">${escapeHtml(c.summary || 'Chưa có tóm tắt phân tích từ Qwen AI.')}</div>
                     ${actionsList ? `<div class="pt-2 border-t border-border/70 flex flex-wrap items-center gap-1.5"><span class="text-[11px] text-muted-foreground mr-1">SOAR Actions:</span>${actionsList}</div>` : ''}
                 </div>
+                ${historyCardHtml}
             </div>
 
             <div class="lg:col-span-5 space-y-4">
@@ -1072,6 +1135,7 @@ function _renderCaseAlertsTab(c, alerts) {
                     <div class="flex flex-wrap items-center gap-1.5">
                         <span class="font-mono font-semibold text-blue-600 dark:text-cyan-300">${escapeHtml(fallbackId)}</span>
                         <span class="px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border font-mono text-[10px]">Rule ${escapeHtml(a.rule_id || '?')}</span>
+                        ${a.ai_verdict ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(a.ai_verdict)}">${escapeHtml(a.ai_verdict)}</span>` : ''}
                         ${noteIcon}
                     </div>
                     <div class="text-xs font-medium text-foreground mt-0.5">${escapeHtml(a.title || 'Security Alert')}</div>
