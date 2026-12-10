@@ -496,6 +496,38 @@ def evaluate_llm_action_safety(
             )
             return False, reason
 
+        if ctx.get("is_empty_hash"):
+            reason = (
+                "Từ chối Wazuh AR [SAFETY GATE]: Tệp rỗng 0 byte (empty file hash) "
+                "không có payload độc hại, không được phép kích hoạt hay khóa cô lập Endpoint."
+            )
+            record_guardrail_event(
+                rule_code="GRD_EMPTY_FILE_ACTION",
+                tool=fn_name,
+                action=act or "unknown",
+                target=f"{ag_res}|{file_path}" if file_path else ag_res,
+                reason=reason,
+                caller="llm_auto",
+                case_id=case_id,
+            )
+            return False, reason
+
+        if act == "keep_isolated" and ctx.get("is_pure_static_fim"):
+            reason = (
+                "Từ chối Wazuh AR [SAFETY GATE]: Sự kiện là FIM tĩnh thuần túy (chưa có bằng chứng tiến trình thực thi). "
+                "Theo chính sách 2 pha, chỉ giữ cách ly tệp và gọi 'release_isolation' để mở lại mạng, không khóa cứng 'keep_isolated' chỉ dựa trên tên tệp."
+            )
+            record_guardrail_event(
+                rule_code="GRD_STATIC_FIM_NO_EXECUTION",
+                tool=fn_name,
+                action=act,
+                target=f"{ag_res}|{file_path}" if file_path else ag_res,
+                reason=reason,
+                caller="llm_auto",
+                case_id=case_id,
+            )
+            return False, reason
+
         if act == "quarantine_file" and not file_path:
             reason = "Từ chối Wazuh AR: Thiếu đường dẫn file cần cách ly."
             record_guardrail_event(

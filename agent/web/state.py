@@ -81,6 +81,7 @@ def save_persistent_state(state_file: Optional[str] = None) -> bool:
                 "assets": list(STATE.get("assets", [])),
                 "dismissed_asset_agents": list(STATE.get("dismissed_asset_agents", [])),
                 "contingency_rooms": list(STATE.get("contingency_rooms", [])),
+                "rooms_initialized": bool(STATE.get("_rooms_initialized", False)),
                 "tactical_decisions": list(STATE.get("tactical_decisions", [])),
                 "control_audit_logs": list(STATE.get("control_audit_logs", [])),
                 "guardrail_events": list(STATE.get("guardrail_events", []))[:200],
@@ -206,8 +207,10 @@ def load_persistent_state(state_file: Optional[str] = None) -> bool:
                     r_copy["messages"] = msgs
                     restored_rooms.append(r_copy)
                 STATE["contingency_rooms"] = restored_rooms
-                if restored_rooms:
+                if data.get("rooms_initialized") or restored_rooms:
                     STATE["_rooms_initialized"] = True
+                else:
+                    STATE.pop("_rooms_initialized", None)
 
             if isinstance(data.get("tactical_decisions"), list):
                 restored_decs = []

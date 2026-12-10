@@ -602,16 +602,28 @@ async function toggleArchiveCurrentRoom(explicitRoomId = '', explicitNextStatus 
     }
 }
 
-async function deleteCurrentRoom() {
-    if (!selectedRoomId) return;
-    if (!confirm(`Bạn có chắc muốn xóa phòng tác chiến ${selectedRoomId}?`)) return;
+async function deleteCurrentRoom(explicitRoomId = '', explicitRoomName = '') {
+    const rid = String(explicitRoomId || selectedRoomId || '').trim();
+    if (!rid) return;
+    const roomObj = (cachedRoomsData || []).find(r => r.id === rid);
+    const displayName = String(explicitRoomName || (roomObj && roomObj.name) || '').trim();
+    const label = displayName && displayName !== rid ? `${rid} (${displayName})` : rid;
+    if (!confirm(`Bạn có chắc muốn xóa phòng tác chiến ${label}?`)) return;
     try {
-        const res = await fetch(`/api/rooms/${encodeURIComponent(selectedRoomId)}`, { method: 'DELETE' });
+        const res = await fetch(`/api/rooms/${encodeURIComponent(rid)}`, { method: 'DELETE' });
         const data = await res.json();
         if (data.success) {
             cachedRoomsData = data.rooms || [];
-            selectedRoomId = cachedRoomsData[0]?.id || '';
-            roomsViewMode = 'list';
+            if (Array.isArray(data.decisions)) {
+                cachedTacticalDecisions = data.decisions;
+            }
+            const wasSelected = selectedRoomId === rid;
+            if (wasSelected) {
+                selectedRoomId = cachedRoomsData[0]?.id || '';
+                roomsViewMode = 'list';
+                const topTitle = document.getElementById('topbar-view-title');
+                if (topTitle && activeView === 'rooms') topTitle.textContent = VIEW_META.rooms.title;
+            }
             renderContingencyRoomsFromCache(true);
             await refresh();
         } else {
@@ -1672,6 +1684,10 @@ function _renderRoomsDirectory(rooms) {
                         <button type="button" onclick="event.stopPropagation(); toggleArchiveCurrentRoom('${escapeHtml(r.id)}', '${isArch ? 'OPEN' : 'ARCHIVED'}')" class="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-black/15 dark:border-white/20 bg-white/75 dark:bg-black/25 hover:bg-white dark:hover:bg-black/40 text-[11px] font-medium text-foreground transition">
                             ${renderIcon(archIcon, 'w-3 h-3')}
                             <span>${archBtnLabel}</span>
+                        </button>
+                        <button type="button" onclick="event.stopPropagation(); deleteCurrentRoom('${escapeHtml(r.id)}', '${escapeHtml(r.name || r.id)}')" title="Xóa phòng tác chiến" class="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-medium text-rose-700 dark:text-red-200 transition">
+                            ${renderIcon('trash-2', 'w-3 h-3')}
+                            <span>Xóa</span>
                         </button>
                         <span class="inline-flex items-center gap-0.5 font-semibold ${sevMeta.idTextCls}">
                             <span>Mở</span>

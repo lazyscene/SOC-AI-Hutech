@@ -453,6 +453,15 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
 
     # Xử lý FIM DELETED (Rule 553 hoặc event == deleted) (Rule 7)
     if rule_id == "553" or event_type == "deleted":
+        if file_path:
+            fp_del = str(file_path).strip().lower()
+            stale_keys = [
+                k for k in list(last_alert_time.keys())
+                if isinstance(k, tuple) and len(k) >= 3 and k[0] == "fim"
+                and k[1] == agent_name and str(k[2]).strip().lower() == fp_del
+            ]
+            for k in stale_keys:
+                last_alert_time.pop(k, None)
         log_event("FIM", f"File đã bị xóa trên {agent_name}: {file_path or 'unknown'}")
         return None
 
@@ -574,6 +583,74 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
     threading.Thread(target=run_agent_loop, args=(event.to_dict(),), daemon=True).start()
     return event
 
+def consume_new_alert_lines(file_obj, seen_ids: deque, on_event=process_alert_event) -> Tuple[int, bool]:
+    """
+    Đọc tuần tự các dòng JSON hoàn chỉnh (kết thúc bằng '\\n') từ file binary alerts.json.
+    Nếu gặp dòng đang ghi dở chưa có '\\n', tự seek ngược về đầu dòng đó và trả has_partial=True
+    để tránh cắt nửa dòng JSON và nuốt mất alert kế tiếp.
+    """
+    processed = 0
+    while True:
+        pos = file_obj.tell()
+        raw_line = file_obj.readline()
+        if not raw_line:
+            return processed, False
+        if not raw_line.endswith(b"\n"):
+            file_obj.seek(pos)
+            return processed, True
+
+        line_str = raw_line.decode("utf-8", errors="replace").strip()
+        if not line_str:
+            continue
+
+        try:
+            data = json.loads(line_str)
+        except json.JSONDecodeError as je:
+            log_event("WARNING", f"Bỏ qua dòng JSON lỗi trong alerts.json: {je} | preview={line_str[:120]!r}")
+            continue
+
+        try:
+            on_event(data, is_historical=False, seen_ids=seen_ids)
+        except Exception as ex:
+            log_event("ERROR", f"Lỗi xử lý cảnh báo Wazuh: {ex}")
+            continue
+
+        processed += 1
+
+
+def _seed_historical_alerts(file_obj, seen_ids: deque) -> int:
+    """Nạp seen_ids từ tối đa 20 dòng hoàn chỉnh cuối cùng khi khởi động và trả về byte offset an toàn."""
+    recent_lines = deque(maxlen=20)
+    last_complete_pos = 0
+    while True:
+        pos = file_obj.tell()
+        raw_line = file_obj.readline()
+        if not raw_line:
+            break
+        if not raw_line.endswith(b"\n"):
+            file_obj.seek(pos)
+            last_complete_pos = pos
+            break
+        last_complete_pos = file_obj.tell()
+        recent_lines.append(raw_line)
+
+    for raw_line in recent_lines:
+        line_str = raw_line.decode("utf-8", errors="replace").strip()
+        if not line_str:
+            continue
+        try:
+            data = json.loads(line_str)
+        except json.JSONDecodeError as je:
+            log_event("WARNING", f"Bỏ qua dòng JSON lịch sử lỗi trong alerts.json: {je}")
+            continue
+        try:
+            process_alert_event(data, is_historical=True, seen_ids=seen_ids)
+        except Exception as ex:
+            log_event("ERROR", f"Lỗi nạp cảnh báo lịch sử Wazuh: {ex}")
+
+    return last_complete_pos
+
+
 def tail_wazuh():
     while not os.path.exists(WAZUH_ALERT_FILE):
         time.sleep(2)
@@ -588,26 +665,20 @@ def tail_wazuh():
                 time.sleep(1)
                 continue
 
-            with open(WAZUH_ALERT_FILE, "r", encoding="utf-8", errors="ignore") as f:
+            with open(WAZUH_ALERT_FILE, "rb") as f:
                 current_ino = os.fstat(f.fileno()).st_ino
 
                 if first_open:
-                    # Đọc lại tối đa 20 dòng gần nhất khi khởi động để ghi nhận ID đã xử lý (historical)
-                    lines = f.readlines()
-                    recent_lines = lines[-20:] if len(lines) > 20 else lines
-                    for line in recent_lines:
-                        try:
-                            data = json.loads(line)
-                            process_alert_event(data, is_historical=True, seen_ids=seen_ids)
-                        except Exception:
-                            pass
-                    f.seek(0, os.SEEK_END)
+                    safe_pos = _seed_historical_alerts(f, seen_ids)
+                    f.seek(safe_pos)
                     first_open = False
 
+                partial_retries = 0
                 while True:
-                    line = f.readline()
-                    if not line:
-                        # Kiểm tra xem Wazuh có vừa xoay vòng (rotate) hoặc truncate file alerts.json không
+                    processed, has_partial = consume_new_alert_lines(f, seen_ids)
+
+                    if has_partial:
+                        partial_retries += 1
                         try:
                             st = os.stat(WAZUH_ALERT_FILE)
                             if st.st_ino != current_ino or st.st_size < f.tell():
@@ -615,14 +686,31 @@ def tail_wazuh():
                                 break
                         except FileNotFoundError:
                             break
-                        time.sleep(0.5)
+
+                        if partial_retries >= 40:
+                            stuck_raw = f.readline()
+                            stuck_str = stuck_raw.decode("utf-8", errors="replace").strip()
+                            if stuck_str:
+                                try:
+                                    data = json.loads(stuck_str)
+                                    process_alert_event(data, is_historical=False, seen_ids=seen_ids)
+                                except Exception as ex:
+                                    log_event("WARNING", f"Bỏ qua dòng chưa kết thúc xuống dòng quá 2s: {ex} | preview={stuck_str[:120]!r}")
+                            partial_retries = 0
+                        else:
+                            time.sleep(0.05)
                         continue
 
-                    try:
-                        data = json.loads(line)
-                        process_alert_event(data, is_historical=False, seen_ids=seen_ids)
-                    except Exception:
-                        pass
+                    partial_retries = 0
+                    if processed == 0:
+                        try:
+                            st = os.stat(WAZUH_ALERT_FILE)
+                            if st.st_ino != current_ino or st.st_size < f.tell():
+                                log_event("SYSTEM", "Phát hiện Wazuh xoay vòng file log alerts.json, tự động kết nối lại...")
+                                break
+                        except FileNotFoundError:
+                            break
+                        time.sleep(0.25)
         except Exception as e:
             log_event("ERROR", f"Lỗi luồng đọc Wazuh: {e}")
             time.sleep(2)

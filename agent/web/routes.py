@@ -164,14 +164,9 @@ def patch_alert(alert_id: str, payload: dict = Body(default={})):
 
 @router.post("/api/cases/{case_id}/replay")
 def replay_case(case_id: str):
-    from core.controller import replay_case_alerts
-    case_obj = get_case_by_id(case_id)
-    if not case_obj:
-        return {"success": False, "message": f"Không tìm thấy Case {case_id}."}
-    if not case_obj.get("incident_alerts"):
-        return {"success": False, "message": f"Case {case_id} chưa có alert gốc để replay."}
-    threading.Thread(target=replay_case_alerts, args=(case_id,), daemon=True).start()
-    return {"success": True, "message": f"Đã kích hoạt Replay phân tích lại {case_id} từ {len(case_obj['incident_alerts'])} alerts gốc."}
+    from core.controller import try_start_case_replay
+    ok, busy, msg = try_start_case_replay(case_id)
+    return {"success": ok, "busy": busy, "message": msg}
 
 @router.get("/api/cases/{case_id}/graph")
 def get_case_graph(case_id: str):
@@ -253,6 +248,7 @@ def remove_contingency_room(room_id: str):
         "success": ok,
         "message": msg,
         "rooms": overview["rooms"],
+        "decisions": overview["decisions"],
     }
 
 

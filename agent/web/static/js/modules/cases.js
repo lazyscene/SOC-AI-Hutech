@@ -834,6 +834,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
         status: c.status,
         severity: c.severity,
         verdict: c.verdict,
+        isAnalyzing: Boolean(c.is_analyzing),
         updated: c.updated_at,
         slmCalls: Number(c.slm_calls || 0),
         historyLen: (c.analysis_history || []).length,
@@ -857,6 +858,10 @@ function renderCaseDetail(c, parentIncidents, force = false) {
     if (topTitle && activeView === 'cases') topTitle.textContent = `Cases / ${c.id}`;
 
     const isClosed = c.status === 'CLOSED';
+    const isAnalyzing = Boolean(c.is_analyzing);
+    const replayBtnHtml = isAnalyzing
+        ? `<button type="button" disabled title="AI đang phân tích Case này..." class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-medium opacity-60 cursor-not-allowed">${renderIcon('refresh-cw', 'w-3.5 h-3.5 animate-spin')}<span>Đang phân tích...</span></button>`
+        : `<button type="button" onclick="replayCase('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition">${renderIcon('refresh-cw', 'w-3.5 h-3.5')}<span>Replay AI</span></button>`;
     const roomBtnHtml = attachedRooms.length > 0
         ? [
             ...attachedRooms.map(r => `<button type="button" onclick="openRoomForCase('${escapeHtml(r.id)}')" title="${escapeHtml(r.name || r.id)}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-medium transition">${renderIcon('siren', 'w-3.5 h-3.5')}<span>Mở ${escapeHtml(r.id)}</span></button>`),
@@ -944,10 +949,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
 
                 <div class="flex flex-wrap items-center gap-2">
                     ${roomBtnHtml}
-                    <button type="button" onclick="replayCase('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition">
-                        ${renderIcon('refresh-cw', 'w-3.5 h-3.5')}
-                        <span>Replay AI</span>
-                    </button>
+                    ${replayBtnHtml}
                     ${statusActionBtn}
                 </div>
             </div>
@@ -959,6 +961,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
                     <div class="flex flex-wrap items-center gap-2">
                         <span class="px-2.5 py-0.5 rounded-full text-xs font-medium border ${isClosed ? 'bg-muted text-muted-foreground border-border' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'}">${isClosed ? 'Closed' : 'Open'}</span>
                         <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border ${getVerdictChipClass(c.verdict)}">${escapeHtml(c.verdict || 'UNKNOWN')}</span>
+                        ${isAnalyzing ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300">${renderIcon('loader-2', 'w-3 h-3 animate-spin')}<span>AI đang phân tích...</span></span>` : ''}
                     </div>
                 </div>
 

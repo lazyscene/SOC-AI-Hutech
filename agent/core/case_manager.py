@@ -560,6 +560,44 @@ def _build_audit_alert_record(alert_summary: Dict[str, Any], ts: float, alert_id
     return record
 
 
+def _is_malicious_redrop_event(
+    active_case: Dict[str, Any],
+    domain: str,
+    agent_id: str,
+    file_path_norm: str,
+    primary_hash: str,
+    rule_id: str,
+    alert_summary: Dict[str, Any],
+    is_new_case: bool,
+    is_empty_hash: bool,
+) -> bool:
+    """Phát hiện tệp độc hại đã bị cách ly hoặc xác nhận TRUE POSITIVE tái xuất hiện trên cùng máy."""
+    if is_new_case or is_empty_hash or domain != "ENDPOINT":
+        return False
+    ev_type = str(alert_summary.get("event_type") or "").strip().lower()
+    if ev_type != "added" and rule_id != "554":
+        return False
+
+    ep_rec = (STATE.get("endpoint_containment") or {}).get(agent_id) or {}
+    q_files = [str(p or "").strip().lower() for p in (ep_rec.get("quarantined_files") or [])]
+    was_quarantined_path = bool(file_path_norm and file_path_norm in q_files)
+
+    seen_hashes = active_case.get("seen_hashes", [])
+    hash_known = bool(primary_hash and primary_hash in seen_hashes)
+    case_is_tp = str(active_case.get("verdict", "")).upper() == "TRUE POSITIVE"
+    hist_tp = any(
+        isinstance(h, dict)
+        and str(h.get("verdict", "")).upper() == "TRUE POSITIVE"
+        and (
+            (primary_hash and str(h.get("primary_hash", "")).lower() == primary_hash)
+            or (file_path_norm and str(h.get("file_path", "")).strip().lower() == file_path_norm)
+        )
+        for h in (active_case.get("analysis_history") or [])
+    )
+    was_confirmed_malicious = hash_known and (case_is_tp or hist_tp)
+    return was_quarantined_path or was_confirmed_malicious
+
+
 def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float] = None) -> Dict[str, Any]:
     """
     Gom cảnh báo mới vào Case phù hợp theo miền (NETWORK theo src_ip, ENDPOINT theo agent_id)
@@ -736,6 +774,17 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         has_new_process = bool(proc_norm and proc_norm not in seen_processes)
         has_new_payload = bool(encoded_payload and encoded_payload not in seen_payloads)
         has_higher_level = level > int(active_case.get("max_level", 0) or 0)
+        is_malicious_redrop = _is_malicious_redrop_event(
+            active_case=active_case,
+            domain=domain,
+            agent_id=agent_id,
+            file_path_norm=file_path_norm,
+            primary_hash=primary_hash,
+            rule_id=rule_id,
+            alert_summary=alert_summary,
+            is_new_case=is_new_case,
+            is_empty_hash=is_empty_hash,
+        )
 
         # Cập nhật dữ liệu gom nhóm
         active_case["alert_count"] = int(active_case.get("alert_count", 0)) + 1
@@ -770,6 +819,9 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         active_case["next_alert_seq"] = next_seq
         new_alert_id = _format_alert_id(active_case["id"], next_seq)
         audit_rec = _build_audit_alert_record(normalized_alert, ts, alert_id=new_alert_id)
+        if is_malicious_redrop:
+            audit_rec["is_malicious_redrop"] = True
+            active_case["redrop_count"] = int(active_case.get("redrop_count", 0) or 0) + 1
         inc_alerts.append(audit_rec)
         if len(inc_alerts) > MAX_INCIDENT_ALERTS_PER_CASE:
             inc_alerts.pop(0)
@@ -782,6 +834,11 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
                 active_case.pop("analyzing_since_ts", None)
 
         novelty_reasons = []
+        if is_malicious_redrop:
+            short_fp_disp = file_path_raw.replace("\\", "/").rsplit("/", 1)[-1] or file_path_raw or "unknown"
+            novelty_reasons.append(
+                f"Tái xuất hiện tệp độc hại đã bị cách ly ({short_fp_disp}) — nghi ngờ cơ chế Persistence/Dropper"
+            )
         if has_new_rule:
             novelty_reasons.append(f"Rule mới ({rule_id})")
         if has_new_mitre:
@@ -847,6 +904,7 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
             "case": active_case,
             "alert_id": new_alert_id,
             "is_new_case": is_new_case,
+            "is_malicious_redrop": is_malicious_redrop,
             "should_call_slm": should_call_slm,
             "reason": slm_reason,
         }
