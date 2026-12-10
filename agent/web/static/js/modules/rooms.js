@@ -11,6 +11,17 @@ let escalateModalSubmitting = false;
 
 function openRoomDetail(roomId, initialTab = 'board') {
     if (!roomId) return;
+    if (selectedRoomId !== roomId) {
+        decisionFilterCaseId = '';
+        decisionSearch = '';
+        selectedDecisionId = '';
+        highlightedDecisionId = '';
+        lastRoomSelectSignature = '';
+        const caseSel = document.getElementById('room-dec-case-filter');
+        if (caseSel) caseSel.value = '';
+        const searchEl = document.getElementById('room-dec-search');
+        if (searchEl) searchEl.value = '';
+    }
     selectedRoomId = roomId;
     roomsViewMode = 'detail';
     isEditingRoomName = false;
@@ -374,6 +385,10 @@ async function submitEscalateCaseToRoom(e) {
             if (data.success) {
                 cachedRoomsData = data.rooms || cachedRoomsData;
                 cachedTacticalDecisions = data.decisions || cachedTacticalDecisions;
+                decisionFilterCaseId = '';
+                lastRoomSelectSignature = '';
+                const caseSel = document.getElementById('room-dec-case-filter');
+                if (caseSel) caseSel.value = '';
                 if (typeof lastCaseDetailRenderSignature !== 'undefined') lastCaseDetailRenderSignature = '';
                 closeEscalateCaseModal();
                 openRoomDetail(targetRoomId, 'board');
@@ -438,6 +453,20 @@ function openCreateDecisionModal(prefillCaseId = '') {
     prefillDecisionTarget();
     modal.classList.remove('hidden');
     setTimeout(() => document.getElementById('dec-target')?.focus(), 40);
+}
+
+function openCreateDecisionModalForCase(caseId) {
+    const cleanCid = String(caseId || '').trim();
+    const activeRoom = (cachedRoomsData || []).find(r => r.id === selectedRoomId);
+    const roomCases = activeRoom?.board?.room_cases_enriched || [];
+    const cObj = (cachedCasesData?.cases || []).find(c => c.id === cleanCid)
+        || roomCases.find(rc => rc.id === cleanCid);
+    const domain = String(cObj?.domain || 'NETWORK').toUpperCase();
+    const actEl = document.getElementById('dec-action-type');
+    if (actEl) {
+        actEl.value = domain === 'ENDPOINT' ? 'ISOLATE_ENDPOINT' : 'BLOCK_IP';
+    }
+    openCreateDecisionModal(cleanCid);
 }
 
 function closeCreateDecisionModal() {
@@ -696,6 +725,14 @@ function onDecisionFilterChange() {
     renderContingencyRoomsFromCache(true);
 }
 
+function setDecisionCaseFilter(caseId = '') {
+    const cleanCid = String(caseId || '').trim();
+    decisionFilterCaseId = (cleanCid && decisionFilterCaseId === cleanCid) ? '' : cleanCid;
+    const caseSel = document.getElementById('room-dec-case-filter');
+    if (caseSel) caseSel.value = decisionFilterCaseId;
+    renderContingencyRoomsFromCache(true);
+}
+
 function onRoomAvailableCasesSearch() {
     roomAvailableCasesSearch = (document.getElementById('room-cases-avail-search')?.value || '').trim().toLowerCase();
     renderContingencyRoomsFromCache(true);
@@ -740,6 +777,10 @@ async function attachCaseToRoom(roomId, caseId) {
         if (data.success) {
             cachedRoomsData = data.rooms || cachedRoomsData;
             cachedTacticalDecisions = data.decisions || cachedTacticalDecisions;
+            decisionFilterCaseId = '';
+            lastRoomSelectSignature = '';
+            const caseSel = document.getElementById('room-dec-case-filter');
+            if (caseSel) caseSel.value = '';
             renderContingencyRoomsFromCache(true);
         } else {
             alert(data.message || 'Không thể kéo Case vào Room.');
@@ -756,6 +797,10 @@ async function detachCaseFromRoom(roomId, caseId) {
         if (data.success) {
             cachedRoomsData = data.rooms || cachedRoomsData;
             cachedTacticalDecisions = data.decisions || cachedTacticalDecisions;
+            decisionFilterCaseId = '';
+            lastRoomSelectSignature = '';
+            const caseSel = document.getElementById('room-dec-case-filter');
+            if (caseSel) caseSel.value = '';
             renderContingencyRoomsFromCache(true);
         } else {
             alert(data.message || 'Không thể gỡ Case khỏi Room.');
@@ -1794,6 +1839,9 @@ function _renderRoomWorkspaceHeader(activeRoom) {
             prefillDecisionTarget();
         }
         if (decFilterCaseEl) {
+            if (decisionFilterCaseId && !roomCases.some(rc => rc.id === decisionFilterCaseId)) {
+                decisionFilterCaseId = '';
+            }
             decFilterCaseEl.innerHTML = '<option value="">All cases</option>' +
                 roomCases.map(rc => `<option value="${escapeHtml(rc.id)}">${escapeHtml(rc.id)}</option>`).join('');
             decFilterCaseEl.value = decisionFilterCaseId;
@@ -2156,6 +2204,43 @@ function _renderRoomDecisionsTab(activeRoom, force = false) {
                 ${escapeHtml(ch.label)}
             </button>
         `).join('');
+
+        let caseChipsEl = document.getElementById('room-dec-case-chips');
+        if (!caseChipsEl && chipsEl.parentElement) {
+            caseChipsEl = document.createElement('div');
+            caseChipsEl.id = 'room-dec-case-chips';
+            caseChipsEl.className = 'flex flex-wrap items-center gap-1 max-h-[68px] overflow-y-auto';
+            chipsEl.insertAdjacentElement('afterend', caseChipsEl);
+        }
+        const roomCases = activeRoom.board?.room_cases_enriched || [];
+        if (caseChipsEl) {
+            if (roomCases.length === 0) {
+                caseChipsEl.classList.add('hidden');
+                caseChipsEl.innerHTML = '';
+            } else {
+                caseChipsEl.classList.remove('hidden');
+                caseChipsEl.innerHTML = roomCases.map(rc => {
+                    const cDecs = allDecs.filter(d =>
+                        d.case_id === rc.id || d.source_case_id === rc.id || (Array.isArray(d.control_cases) && d.control_cases.includes(rc.id))
+                    );
+                    const cAct = cDecs.filter(d => d.status === 'ACTIVE').length;
+                    const cTot = cDecs.length;
+                    const isSelCase = decisionFilterCaseId === rc.id;
+                    const statusTxt = cAct > 0 ? `${cAct} active` : `${cTot} dec`;
+                    const pillCls = isSelCase
+                        ? 'border-cyan-500/70 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
+                        : (cTot === 0 ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200' : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground');
+                    return `
+                        <div class="inline-flex items-center rounded-md border text-[10px] font-mono overflow-hidden ${pillCls}">
+                            <button type="button" onclick="setDecisionCaseFilter('${escapeHtml(rc.id)}')" class="px-1.5 py-0.5 hover:bg-muted/60 transition" title="Lọc Decision theo ${escapeHtml(rc.id)}">
+                                <span class="font-semibold">${escapeHtml(rc.id)}</span> · ${escapeHtml(statusTxt)}
+                            </button>
+                            ${cTot === 0 ? `<button type="button" onclick="openCreateDecisionModalForCase('${escapeHtml(rc.id)}')" class="px-1.5 py-0.5 border-l border-amber-500/35 bg-amber-500/15 hover:bg-amber-500/25 font-semibold text-amber-700 dark:text-amber-200 transition" title="Tạo Decision cho ${escapeHtml(rc.id)}">+ Tạo</button>` : ''}
+                        </div>
+                    `;
+                }).join('');
+            }
+        }
     }
 
     const filtered = _filterDecisionsList(allDecs, decisionFilterStatus, decisionFilterCaseId, decisionSearch);

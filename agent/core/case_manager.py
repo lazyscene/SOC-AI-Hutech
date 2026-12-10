@@ -560,6 +560,18 @@ def _build_audit_alert_record(alert_summary: Dict[str, Any], ts: float, alert_id
     return record
 
 
+def _extract_alert_signature(title: str, rule_id: str) -> str:
+    """Trích xuất chữ ký IDS/Suricata chuẩn hóa để phát hiện kỹ thuật mới trên cùng rule_id."""
+    raw = str(title or "").strip()
+    rid = str(rule_id or "").strip()
+    low = raw.lower()
+    if rid == "100200" or low.startswith("suricata nids:"):
+        sig = re.sub(r"\s*\(\d{1,3}(?:\.\d{1,3}){3}\s*->\s*[^)]+\)\s*$", "", raw).strip()
+        sig = re.sub(r"\s*#\d+\s*$", "", sig).strip()
+        return sig.lower()[:220]
+    return ""
+
+
 def _is_malicious_redrop_event(
     active_case: Dict[str, Any],
     domain: str,
@@ -648,6 +660,7 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         proc_raw = str(alert_summary.get("process_name") or "").strip()
         proc_norm = proc_raw.lower()
         encoded_payload = str(alert_summary.get("encoded_payload") or "").strip()
+        sig_norm = _extract_alert_signature(str(alert_summary.get("title") or ""), rule_id)
         mitre_codes = _extract_mitre_codes(alert_summary.get("mitre") or alert_summary.get("mitre_ids"))
 
         # Tìm case OPEN đang hoạt động hoặc case FP đã đóng gần nhất cùng khóa
@@ -733,6 +746,7 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
                 "seen_file_paths": [],
                 "seen_processes": [],
                 "seen_payloads": [],
+                "seen_signatures": [],
                 "mitre_tags": [],
                 "ti_summary": None,
                 "ti_entries": [],
@@ -766,6 +780,7 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         seen_file_paths = active_case.setdefault("seen_file_paths", [])
         seen_processes = active_case.setdefault("seen_processes", [])
         seen_payloads = active_case.setdefault("seen_payloads", [])
+        seen_signatures = active_case.setdefault("seen_signatures", [])
 
         has_new_rule = bool(rule_id and rule_id not in seen_rules)
         has_new_mitre = any(m not in seen_mitres for m in mitre_codes)
@@ -773,6 +788,12 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         has_new_file_path = bool(file_path_norm and file_path_norm not in seen_file_paths and not is_empty_hash)
         has_new_process = bool(proc_norm and proc_norm not in seen_processes)
         has_new_payload = bool(encoded_payload and encoded_payload not in seen_payloads)
+        has_new_signature = bool(
+            domain == "NETWORK"
+            and sig_norm
+            and sig_norm not in seen_signatures
+            and str(active_case.get("verdict", "")).upper() != "TRUE POSITIVE"
+        )
         has_higher_level = level > int(active_case.get("max_level", 0) or 0)
         is_malicious_redrop = _is_malicious_redrop_event(
             active_case=active_case,
@@ -811,6 +832,10 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
             seen_processes.append(proc_norm)
         if encoded_payload and encoded_payload not in seen_payloads:
             seen_payloads.append(encoded_payload)
+        if sig_norm and sig_norm not in seen_signatures:
+            seen_signatures.append(sig_norm)
+            if len(seen_signatures) > 30:
+                del seen_signatures[:-30]
 
         # Lưu alert gốc vào incident_alerts kèm alert_id ổn định
         _ensure_case_alert_ids_locked(active_case)
@@ -853,6 +878,9 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
             novelty_reasons.append(f"Tiến trình mới ({short_proc})")
         if has_new_payload:
             novelty_reasons.append("Payload mã hóa mới")
+        if has_new_signature:
+            sig_disp = re.sub(r"^suricata nids:\s*", "", sig_norm, flags=re.IGNORECASE)[:70]
+            novelty_reasons.append(f"Chữ ký IDS mới ({sig_disp})")
         if has_higher_level:
             novelty_reasons.append(f"Mức độ tăng lên level {level}")
 

@@ -567,7 +567,13 @@ def _execute_case_analysis_step(
         title_lower = (str(alert_summary.get("title", "")) + " " + str(alert_summary.get("full_log", ""))).lower()
         is_attack_traffic = (
             verdict == "TRUE POSITIVE" or
-            any(k in title_lower for k in ["scan", "nmap", "exploit", "attack", "blocked traffic", "brute", "sql", "rce", "shell", "terminal server"])
+            any(k in title_lower for k in [
+                "scan", "nmap", "exploit", "attack", "blocked traffic", "brute",
+                "sql", "sqli", "rce", "shell", "terminal server",
+                "/etc/passwd", "web_server", "web application", "information leak",
+                "traversal", "nikto", "disclosure", "injection", "xss", "lfi", "rfi",
+                "et web", "et scan", "et exploit",
+            ])
         )
         if is_attack_traffic:
             ip_ok, ip_chk_msg = validate_blockable_ip(src_ip)

@@ -498,15 +498,74 @@ def _infer_source_case_for_blocked_ip_locked(ip_target: str) -> str:
     return ""
 
 
+def _is_decision_valid_for_case(dec: Dict[str, Any], case_obj: Optional[Dict[str, Any]]) -> bool:
+    """Xác minh Decision thực sự thuộc về Case hiện tại, tránh khớp nhầm Case ID tái sử dụng sau khi xóa."""
+    if not isinstance(dec, dict) or not isinstance(case_obj, dict):
+        return False
+    status = str(dec.get("status") or "").strip().upper()
+    if status != "ACTIVE":
+        dec_ts = float(dec.get("created_at_ts") or 0)
+        case_ts = float(case_obj.get("created_at_ts") or case_obj.get("first_alert_ts") or 0)
+        if dec_ts > 0 and case_ts > 0 and (dec_ts + 30.0) < case_ts:
+            return False
+
+    is_room_executed = (
+        str(dec.get("source") or "").strip().upper() == "COMMANDER"
+        or any(
+            isinstance(e, dict) and str(e.get("action") or "").strip().upper() == "CONTROL_EXECUTED"
+            for e in (dec.get("audit_trail") or [])
+        )
+    )
+    act = str(dec.get("action_type") or "").strip().upper()
+    if act == "BLOCK_IP" and status != "ACTIVE" and not is_room_executed:
+        tgt = str(dec.get("target") or "").strip()
+        case_ips = {str(case_obj.get("src_ip") or "").strip()} | {
+            str(v).strip() for v in (case_obj.get("victim_ips") or []) if str(v or "").strip()
+        }
+        acts_blob = " ".join(str(x) for x in (case_obj.get("actions_taken") or []))
+        if tgt and tgt not in case_ips and f"pfSense Block IP {tgt}" not in acts_blob and tgt not in acts_blob:
+            return False
+    return True
+
+
+def _should_bind_decision_to_room_locked(dec: Dict[str, Any], target_room_id: str, case_id: str) -> bool:
+    """Cho phép gắn Decision sang Room đích nếu chưa gắn Room hoặc Room cũ không tồn tại / đã ARCHIVED / không còn chứa Case."""
+    clean_target_rid = str(target_room_id or "").strip()
+    if not clean_target_rid or not isinstance(dec, dict):
+        return False
+    cur_rid = str(dec.get("room_id") or "").strip()
+    if not cur_rid:
+        return True
+    if cur_rid == clean_target_rid:
+        return False
+    cur_room = _get_room_by_id(cur_rid)
+    if not cur_room:
+        return True
+    if str(cur_room.get("status") or "").strip().upper() == "ARCHIVED":
+        return True
+    cur_case_ids = {str(cid).strip() for cid in (cur_room.get("case_ids") or []) if str(cid).strip()}
+    return bool(case_id and case_id not in cur_case_ids)
+
+
 def _infer_room_for_decision_locked(dec: Dict[str, Any]) -> str:
+    is_cmd = str(dec.get("source") or "").strip().upper() == "COMMANDER"
+    raw_cids = [dec.get("source_case_id"), dec.get("case_id")] + list(dec.get("control_cases") or [])
+    clean_cids: List[str] = []
+    for cid in raw_cids:
+        s_cid = str(cid or "").strip()
+        if s_cid and s_cid not in clean_cids:
+            clean_cids.append(s_cid)
+    existing_cases = [(cid, cobj) for cid in clean_cids for cobj in [get_case_by_id(cid)] if cobj is not None]
+
     existing_rid = str(dec.get("room_id") or "").strip()
     if existing_rid and _get_room_by_id(existing_rid):
-        return existing_rid
+        if is_cmd or not existing_cases or any(_is_decision_valid_for_case(dec, cobj) for _, cobj in existing_cases):
+            return existing_rid
+
     room_case_map = _get_all_room_case_map_locked()
-    for cid in [dec.get("source_case_id"), dec.get("case_id")] + list(dec.get("control_cases") or []):
-        s_cid = str(cid or "").strip()
-        if s_cid and s_cid in room_case_map:
-            return room_case_map[s_cid]
+    for cid, cobj in existing_cases:
+        if cid in room_case_map and (is_cmd or _is_decision_valid_for_case(dec, cobj)):
+            return room_case_map[cid]
     return ""
 
 
@@ -585,7 +644,7 @@ def _sync_single_case_decisions_locked(case: Dict[str, Any], room_id: str = "") 
                 existing["source_case_id"] = case_id
                 existing["case_id"] = existing.get("case_id") or case_id
                 existing["is_orphan"] = False
-            if attached_room and not existing.get("room_id"):
+            if _should_bind_decision_to_room_locked(existing, attached_room, case_id):
                 existing["room_id"] = attached_room
             _refresh_decision_control_cases_locked(existing, extra_case_ids=[case_id])
             created_or_matched.append(existing)
@@ -661,7 +720,7 @@ def _sync_single_case_decisions_locked(case: Dict[str, Any], room_id: str = "") 
                 existing_ep["source_case_id"] = case_id
                 existing_ep["case_id"] = case_id
                 existing_ep["is_orphan"] = False
-            if attached_room and not existing_ep.get("room_id"):
+            if _should_bind_decision_to_room_locked(existing_ep, attached_room, case_id):
                 existing_ep["room_id"] = attached_room
             _refresh_decision_control_cases_locked(existing_ep, extra_case_ids=[case_id])
             created_or_matched.append(existing_ep)
@@ -730,7 +789,7 @@ def _sync_single_case_decisions_locked(case: Dict[str, Any], room_id: str = "") 
                     existing_q["source_case_id"] = case_id
                     existing_q["case_id"] = case_id
                     existing_q["is_orphan"] = False
-                if attached_room and not existing_q.get("room_id"):
+                if _should_bind_decision_to_room_locked(existing_q, attached_room, case_id):
                     existing_q["room_id"] = attached_room
                 _refresh_decision_control_cases_locked(existing_q, extra_case_ids=[case_id])
                 created_or_matched.append(existing_q)
@@ -770,6 +829,21 @@ def _sync_single_case_decisions_locked(case: Dict[str, Any], room_id: str = "") 
                 decisions.insert(0, dec)
                 _record_control_audit("CONTROL_CREATED", dec, "AI_SOAR", dec["reason"], target_case_ids=[case_id], now_ts=ts)
                 created_or_matched.append(dec)
+
+    matched_ids = {str(d.get("id") or "") for d in created_or_matched if isinstance(d, dict)}
+    for d in decisions:
+        if not isinstance(d, dict):
+            continue
+        d_cids = {str(d.get("case_id") or "").strip(), str(d.get("source_case_id") or "").strip()}
+        d_cids.update(str(x).strip() for x in (d.get("control_cases") or []) if str(x).strip())
+        if case_id in d_cids and _is_decision_valid_for_case(d, case):
+            if _should_bind_decision_to_room_locked(d, attached_room, case_id):
+                d["room_id"] = attached_room
+            did = str(d.get("id") or "")
+            if not did or did not in matched_ids:
+                created_or_matched.append(d)
+                if did:
+                    matched_ids.add(did)
 
     return created_or_matched
 
@@ -1237,6 +1311,25 @@ def reconcile_active_controls_locked(now_ts: Optional[float] = None) -> List[Dic
         if not isinstance(d, dict):
             continue
         _refresh_decision_control_cases_locked(d)
+        cur_rid = str(d.get("room_id") or "").strip()
+        if cur_rid:
+            cur_room = _get_room_by_id(cur_rid)
+            if not cur_room:
+                d["room_id"] = ""
+            elif str(d.get("source") or "").strip().upper() != "COMMANDER":
+                r_cids = {str(cid).strip() for cid in (cur_room.get("case_ids") or []) if str(cid).strip()}
+                d_cids = {str(d.get("source_case_id") or "").strip(), str(d.get("case_id") or "").strip()}
+                d_cids.update(str(x).strip() for x in (d.get("control_cases") or []) if str(x).strip())
+                d_cids.discard("")
+                overlap = d_cids.intersection(r_cids)
+                if overlap:
+                    valid_in_room = any(
+                        cobj is not None and _is_decision_valid_for_case(d, cobj)
+                        for cid in overlap
+                        for cobj in [get_case_by_id(cid)]
+                    )
+                    if not valid_in_room:
+                        d["room_id"] = ""
         if not d.get("room_id"):
             inferred_rid = _infer_room_for_decision_locked(d)
             if inferred_rid:
@@ -1324,7 +1417,13 @@ def _get_decisions_for_room_locked(
     )
     all_room_case_map = _get_all_room_case_map_locked()
     r_case_set = {str(cid) for cid in (room.get("case_ids") or []) if str(cid).strip()}
-    room_agents = {str(c.get("agent_id") or "").strip() for c in room_cases if str(c.get("agent_id") or "").strip()}
+    room_cases_by_id = {str(c.get("id")): c for c in room_cases if isinstance(c, dict) and c.get("id")}
+    room_agents = {
+        aid
+        for c in room_cases
+        for aid in [str(c.get("agent_id") or "").strip()]
+        if aid and aid.lower() not in ("000", "unknown", "none")
+    }
     room_ips: Set[str] = set()
     for c in room_cases:
         if c.get("src_ip") and str(c.get("src_ip")) != "unknown":
@@ -1345,41 +1444,56 @@ def _get_decisions_for_room_locked(
                 room_ips.add(str(mip).strip())
 
     result: List[Dict[str, Any]] = []
+    seen_dec_ids: Set[str] = set()
+
+    def _append_unique(dec_item: Dict[str, Any]) -> None:
+        did = str(dec_item.get("id") or "")
+        if did and did in seen_dec_ids:
+            return
+        if did:
+            seen_dec_ids.add(did)
+        result.append(dec_item)
+
     for d in all_decisions:
         if not isinstance(d, dict):
             continue
-        if d.get("room_id") == room_id:
-            result.append(d)
-            continue
+        is_cmd = str(d.get("source") or "").strip().upper() == "COMMANDER"
         cids_on_dec = {str(d.get("case_id") or "").strip(), str(d.get("source_case_id") or "").strip()}
         cids_on_dec.update(str(x).strip() for x in (d.get("control_cases") or []) if str(x).strip())
         cids_on_dec.discard("")
-        if cids_on_dec.intersection(r_case_set):
-            result.append(d)
+        overlap_ids = cids_on_dec.intersection(r_case_set)
+
+        if d.get("room_id") == room_id:
+            if is_cmd or not overlap_ids or any(_is_decision_valid_for_case(d, room_cases_by_id.get(cid)) for cid in overlap_ids):
+                _append_unique(d)
+            continue
+        if overlap_ids:
+            if is_cmd or any(_is_decision_valid_for_case(d, room_cases_by_id.get(cid)) for cid in overlap_ids):
+                _append_unique(d)
             continue
         if (
             room_id == primary_room_id
             and not str(d.get("room_id") or "").strip()
             and not any(all_room_case_map.get(cid) and all_room_case_map[cid] != room_id for cid in cids_on_dec)
         ):
-            result.append(d)
+            _append_unique(d)
             continue
         if d.get("status") == "ACTIVE":
             if d.get("is_orphan") and room_id == primary_room_id:
-                result.append(d)
+                _append_unique(d)
                 continue
             act = str(d.get("action_type") or "").upper()
             tgt = str(d.get("target") or "").strip()
             if act in ("ISOLATE_ENDPOINT", "RELEASE_ENDPOINT") and tgt in room_agents:
-                result.append(d)
+                _append_unique(d)
                 continue
             if act == "QUARANTINE_FILE":
                 q_aid, _ = _parse_quarantine_target(tgt)
                 if q_aid and q_aid in room_agents:
-                    result.append(d)
+                    _append_unique(d)
                     continue
             if act == "BLOCK_IP" and tgt in room_ips:
-                result.append(d)
+                _append_unique(d)
                 continue
     return result
 
@@ -1506,7 +1620,8 @@ def compute_room_board_metrics(
         cid = str(c.get("id"))
         case_decs = [
             d for d in room_decisions
-            if d.get("case_id") == cid or d.get("source_case_id") == cid or cid in (d.get("control_cases") or [])
+            if (d.get("case_id") == cid or d.get("source_case_id") == cid or cid in (d.get("control_cases") or []))
+            and _is_decision_valid_for_case(d, c)
         ]
         dec_total = len(case_decs)
         dec_active = sum(1 for d in case_decs if d.get("status") == "ACTIVE")
@@ -1642,6 +1757,7 @@ def create_contingency_room(payload: Dict[str, Any]) -> Tuple[bool, Dict[str, An
             text=f"🚨 Khởi tạo phòng tác chiến {room_id}: {name} (Giai đoạn: {stage}, Ưu tiên: {priority}).",
             now_ts=ts,
         )
+        rooms.insert(0, new_room)
         for cid in valid_case_ids:
             c_obj = get_case_by_id(cid)
             if c_obj:
@@ -1655,7 +1771,7 @@ def create_contingency_room(payload: Dict[str, Any]) -> Tuple[bool, Dict[str, An
                     now_ts=ts,
                 )
 
-        rooms.insert(0, new_room)
+        reconcile_active_controls_locked()
         STATE["_rooms_initialized"] = True
         save_persistent_state()
         log_event("SYSTEM", f"🚨 Đã tạo Contingency Room {room_id}: {name}")
@@ -1763,6 +1879,7 @@ def attach_case_to_room(room_id: str, case_id: str) -> Tuple[bool, Dict[str, Any
 
         case_ids.append(clean_cid)
         synced = _sync_single_case_decisions_locked(case_obj, room_id=room["id"])
+        reconcile_active_controls_locked()
         _append_room_message(
             room,
             sender="SOC System",
