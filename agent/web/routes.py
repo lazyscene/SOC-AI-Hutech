@@ -3,9 +3,11 @@ import re
 import json
 import threading
 from datetime import datetime
+from typing import Optional
 from fastapi import APIRouter, Body
 from fastapi.responses import HTMLResponse
-from web.state import STATE, save_persistent_state
+from web.state import STATE, save_persistent_state, format_vn_time
+from core.finding_engine import ensure_case_findings
 from tools.firewall_tools import clear_all_pfsense_blocks, tool_unblock_firewall_ip, sync_pfsense_blocklist
 from core.misp_vault import get_ioc_records, add_ioc_record, fetch_open_misp_feeds
 from core.case_manager import (
@@ -162,10 +164,47 @@ def patch_alert(alert_id: str, payload: dict = Body(default={})):
         "message": msg,
     }
 
+@router.get("/api/cases/{case_id}/findings")
+def get_case_findings(case_id: str):
+    close_expired_cases()
+    clean_id = str(case_id or "").strip()
+    with _CASE_LOCK:
+        case_obj = get_case_by_id(clean_id)
+        if not case_obj:
+            return {
+                "success": False,
+                "case_id": clean_id,
+                "findings": [],
+                "pending_finding_queue": [],
+                "total": 0,
+                "message": f"Không tìm thấy Case {case_id}.",
+            }
+        ensure_case_findings(case_obj, format_ts_fn=format_vn_time)
+        findings = [dict(f) for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
+        pending_q = [dict(q) for q in (case_obj.get("pending_finding_queue") or []) if isinstance(q, dict)]
+    return {
+        "success": True,
+        "case_id": case_obj.get("id", clean_id),
+        "findings": findings,
+        "pending_finding_queue": pending_q,
+        "total": len(findings),
+    }
+
+
 @router.post("/api/cases/{case_id}/replay")
-def replay_case(case_id: str):
+def replay_case(case_id: str, payload: Optional[dict] = Body(default=None)):
     from core.controller import try_start_case_replay
-    ok, busy, msg = try_start_case_replay(case_id)
+    body = payload if isinstance(payload, dict) else {}
+    raw_fid = body.get("finding_id")
+    finding_id = str(raw_fid).strip() or None if raw_fid is not None else None
+    ok, busy, msg = try_start_case_replay(case_id, finding_id=finding_id)
+    return {"success": ok, "busy": busy, "message": msg}
+
+
+@router.post("/api/cases/{case_id}/findings/{finding_id}/replay")
+def replay_case_finding(case_id: str, finding_id: str):
+    from core.controller import try_start_case_replay
+    ok, busy, msg = try_start_case_replay(case_id, finding_id=finding_id)
     return {"success": ok, "busy": busy, "message": msg}
 
 @router.get("/api/cases/{case_id}/graph")

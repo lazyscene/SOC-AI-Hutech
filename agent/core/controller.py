@@ -825,6 +825,7 @@ def _execute_case_analysis_step(
         file_path=file_path,
         primary_hash=primary_hash,
         case_id=case_obj["id"],
+        finding_id=(target_finding or {}).get("id") or target_finding_id,
     )
     if memory_ctx:
         user_prompt += f"\n{memory_ctx}"

@@ -6,6 +6,11 @@ from collections import deque
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from core.case_features import compute_case_features, format_features_for_prompt
+from core.finding_engine import (
+    _finding_feature_view,
+    _scoped_src_ip,
+    ensure_case_findings,
+)
 
 os.environ.setdefault("TZ", "Asia/Ho_Chi_Minh")
 if hasattr(time, "tzset"):
@@ -163,6 +168,12 @@ def load_persistent_state(state_file: Optional[str] = None) -> bool:
 
                     if not filter_restored_case_alerts(c):
                         continue
+                    for f in c.get("findings", []) or []:
+                        if isinstance(f, dict):
+                            for a in f.get("alerts", []) or []:
+                                if isinstance(a, dict) and a.get("captured_at_ts"):
+                                    a["captured_at"] = format_vn_time(a["captured_at_ts"])
+                    ensure_case_findings(c, format_ts_fn=format_vn_time)
                     restored_cases.append(c)
 
                 STATE["cases"] = restored_cases
@@ -237,6 +248,11 @@ def load_persistent_state(state_file: Optional[str] = None) -> bool:
 
             if isinstance(data.get("reasoning_stream"), list):
                 STATE["reasoning_stream"] = deque(data["reasoning_stream"][:50], maxlen=50)
+
+            STATE["stats"]["total_cases"] = len(STATE.get("cases", []))
+            STATE["stats"]["active_cases"] = sum(
+                1 for c in STATE.get("cases", []) if isinstance(c, dict) and c.get("status") != "CLOSED"
+            )
         return True
     except Exception as e:
         print(f"[WARNING] Không thể nạp persistent state ({target_path}): {e}", flush=True)
@@ -250,6 +266,7 @@ def get_agent_memory_context(
     primary_hash: Optional[str] = None,
     case_id: Optional[str] = None,
     victim_ip: Optional[str] = None,
+    finding_id: Optional[str] = None,
 ) -> str:
     """
     Tổng hợp Trí nhớ bền vững (pfSense, Wazuh AR, Case Management, Lịch sử sự cố) để tiêm vào ngữ cảnh AI Agent.
@@ -297,6 +314,25 @@ def get_agent_memory_context(
                 break
 
     if active_case:
+        findings = [f for f in (active_case.get("findings") or []) if isinstance(f, dict)]
+        target_finding = None
+        clean_fid = str(finding_id or "").strip()
+        if clean_fid:
+            target_finding = next((f for f in findings if f.get("id") == clean_fid), None)
+        elif findings:
+            clean_hash = str(primary_hash or "").strip().lower()
+            clean_fp = str(file_path or "").strip().replace("\\", "/").lower()
+            if clean_hash:
+                target_finding = next(
+                    (f for f in findings if str(f.get("primary_hash") or "").strip().lower() == clean_hash),
+                    None,
+                )
+            if target_finding is None and clean_fp:
+                target_finding = next(
+                    (f for f in findings if str(f.get("file_path") or "").strip().replace("\\", "/").lower() == clean_fp),
+                    None,
+                )
+
         victims = active_case.get("victim_ips", [])
         rel_ids = active_case.get("related_case_ids", [])
         parent_inc = active_case.get("parent_incident_id")
@@ -311,10 +347,16 @@ def get_agent_memory_context(
             feat_note = ""
             if str(active_case.get("domain") or "").upper() == "NETWORK":
                 try:
-                    feats = compute_case_features(
-                        active_case,
-                        src_ip=clean_src if has_valid_src else None,
-                    )
+                    if isinstance(target_finding, dict):
+                        feats = compute_case_features(
+                            _finding_feature_view(active_case, target_finding),
+                            src_ip=_scoped_src_ip(active_case, target_finding),
+                        )
+                    else:
+                        feats = compute_case_features(
+                            active_case,
+                            src_ip=clean_src if has_valid_src else None,
+                        )
                     feat_txt = format_features_for_prompt(feats)
                     if feat_txt:
                         feat_note = "\n" + feat_txt
@@ -325,6 +367,25 @@ def get_agent_memory_context(
                 f"{active_case.get('alert_count', 1)} alerts, các mục tiêu: {victims or 'N/A'}, "
                 f"Verdict hiện tại: {active_case.get('verdict', 'UNKNOWN')}, Severity: {active_case.get('severity', 'LOW')}{rel_info}.{feat_note}"
             )
+
+        if len(findings) > 1:
+            target_id = target_finding.get("id") if isinstance(target_finding, dict) else None
+            siblings = [f for f in findings if not target_id or f.get("id") != target_id]
+            if siblings:
+                sib_items = []
+                for sib in siblings[:5]:
+                    s_id = sib.get("id") or "?"
+                    s_verdict = sib.get("verdict") or "UNKNOWN"
+                    s_title = sib.get("title") or sib.get("finding_key") or "Finding"
+                    s_mitre = ",".join(sib.get("seen_mitre_ids") or []) or "N/A"
+                    sib_items.append(f"{s_id} [{s_verdict}] [{s_mitre}] {s_title}")
+                extra = f" (+{len(siblings) - 5} Finding khác)" if len(siblings) > 5 else ""
+                count_label = f"còn {len(siblings)} Finding khác" if target_id else f"có {len(siblings)} Finding"
+                notes.append(
+                    f"- [Sibling Findings Summary] Case {active_case.get('id')} {count_label}: "
+                    + "; ".join(sib_items)
+                    + f"{extra}. Lưu ý: CHỈ phân loại Finding mục tiêu, KHÔNG kế thừa verdict hay MITRE từ Finding anh em."
+                )
 
     # 4. Trí nhớ Lịch sử Sự cố (decisions) - tối đa 2 sự cố gần nhất khớp ngữ cảnh
     from core.models import is_empty_file_hash
