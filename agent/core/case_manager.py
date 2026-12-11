@@ -5,7 +5,9 @@ import time
 import threading
 from datetime import datetime
 from typing import Optional, Dict, List, Any, Tuple
+from core.case_features import compute_case_features
 from core.models import is_empty_file_hash
+from core.parsers import extract_mitre_tags
 from web.state import STATE, log_event, save_persistent_state, format_vn_time
 
 CASE_IDLE_TIMEOUT_SECONDS = int(os.getenv("SOC_CASE_IDLE_TIMEOUT", "1800"))            # 30 phút cho Network
@@ -16,6 +18,56 @@ LINK_TIME_WINDOW_SECONDS = int(os.getenv("SOC_CASE_LINK_WINDOW", "1800"))       
 SLM_BURST_WINDOW_SECONDS = int(os.getenv("SOC_SLM_BURST_WINDOW", "60"))               # Cửa sổ đo đột biến tần suất
 SLM_BURST_THRESHOLD = int(os.getenv("SOC_SLM_BURST_THRESHOLD", "10"))                 # Số alert tối thiểu trong cửa sổ để kích hoạt burst
 SLM_BURST_COOLDOWN_SECONDS = int(os.getenv("SOC_SLM_BURST_COOLDOWN", "120"))          # Giãn cách giữa 2 lần đánh giá burst
+_FEATURE_SNAPSHOT_KEYS = (
+    "unique_dest_ports_count",
+    "unique_dest_ips_count",
+    "alert_count",
+    "unique_file_paths_count",
+    "unique_hashes_count",
+    "unique_processes_count",
+)
+
+
+def _get_feature_growth_factor() -> float:
+    try:
+        return max(1.1, float(os.getenv("SOC_FEATURE_GROWTH_FACTOR", "5.0") or "5.0"))
+    except Exception:
+        return 5.0
+
+
+def _get_min_ports_reanalyze() -> int:
+    try:
+        return max(1, int(float(os.getenv("SOC_FEATURE_MIN_PORTS_REANALYZE", "5") or "5")))
+    except Exception:
+        return 5
+
+
+def _get_min_alerts_reanalyze() -> int:
+    try:
+        return max(1, int(float(os.getenv("SOC_FEATURE_MIN_ALERTS_REANALYZE", "10") or "10")))
+    except Exception:
+        return 10
+
+
+def _get_max_feature_reanalyses() -> int:
+    try:
+        return max(0, int(float(os.getenv("SOC_MAX_FEATURE_REANALYSES", "2") or "2")))
+    except Exception:
+        return 2
+
+
+def _extract_feature_snapshot(case: Dict[str, Any]) -> Dict[str, int]:
+    feats = case.get("features") if isinstance(case.get("features"), dict) else {}
+    if feats:
+        return {k: int(feats.get(k, 0) or 0) for k in _FEATURE_SNAPSHOT_KEYS}
+    return {
+        "unique_dest_ports_count": 0,
+        "unique_dest_ips_count": len(case.get("victim_ips") or []),
+        "alert_count": int(case.get("alert_count", 0) or 0),
+        "unique_file_paths_count": len(case.get("seen_file_paths") or []),
+        "unique_hashes_count": len(case.get("seen_hashes") or []),
+        "unique_processes_count": len(case.get("seen_processes") or []),
+    }
 MAX_INCIDENT_ALERTS_PER_CASE = 200
 MAX_STORED_CASES = 100
 MAX_STORED_INCIDENTS = 50
@@ -748,6 +800,9 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
                 "seen_payloads": [],
                 "seen_signatures": [],
                 "mitre_tags": [],
+                "features": {},
+                "last_slm_features": {},
+                "feature_reanalysis_count": 0,
                 "ti_summary": None,
                 "ti_entries": [],
                 "actions_taken": [],
@@ -851,6 +906,12 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
         if len(inc_alerts) > MAX_INCIDENT_ALERTS_PER_CASE:
             inc_alerts.pop(0)
 
+        active_case["features"] = compute_case_features(
+            active_case,
+            src_ip=src_ip if domain == "NETWORK" else None,
+            now_ts=ts,
+        )
+
         # Tự mở khóa nếu luồng SLM trước đó bị treo quá ngưỡng thời gian
         if active_case.get("is_analyzing"):
             analyzing_since = float(active_case.get("analyzing_since_ts", 0) or 0)
@@ -883,6 +944,68 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
             novelty_reasons.append(f"Chữ ký IDS mới ({sig_disp})")
         if has_higher_level:
             novelty_reasons.append(f"Mức độ tăng lên level {level}")
+
+        # Phát hiện biến động đặc trưng định lượng (tổng quát theo cổng/IP/số lượng cảnh báo/endpoint)
+        feature_growth_reasons: List[str] = []
+        max_reanalyses = _get_max_feature_reanalyses()
+        reanalysis_count = int(active_case.get("feature_reanalysis_count", 0) or 0)
+        already_queued_refresh = bool(active_case.get("pending_mitre_refresh"))
+        is_coalescing = bool(active_case.get("is_coalescing"))
+        if (
+            not is_new_case
+            and not is_coalescing
+            and (reanalysis_count < max_reanalyses or (already_queued_refresh and active_case.get("is_analyzing")))
+        ):
+            cur_feats = active_case.get("features") if isinstance(active_case.get("features"), dict) else {}
+            last_feats = active_case.get("last_slm_features") if isinstance(active_case.get("last_slm_features"), dict) else {}
+            has_explicit_baseline = bool(last_feats) or bool(active_case.get("is_analyzing"))
+            baseline = last_feats if last_feats else {k: 1 for k in _FEATURE_SNAPSHOT_KEYS}
+            growth_factor = _get_feature_growth_factor()
+            min_ports_floor = _get_min_ports_reanalyze()
+            min_alerts_floor = _get_min_alerts_reanalyze()
+
+            if domain == "NETWORK":
+                base_ports = max(1, int(baseline.get("unique_dest_ports_count", 0) or 0))
+                cur_ports = int(cur_feats.get("unique_dest_ports_count", 0) or 0)
+                if cur_ports >= min_ports_floor and cur_ports >= base_ports * growth_factor:
+                    feature_growth_reasons.append(
+                        f"Biến động đặc trưng mạng: cổng đích {base_ports} -> {cur_ports}"
+                    )
+
+                base_ips = max(1, int(baseline.get("unique_dest_ips_count", 0) or 0))
+                cur_ips = int(cur_feats.get("unique_dest_ips_count", 0) or 0)
+                if cur_ips >= min_ports_floor and cur_ips >= base_ips * growth_factor:
+                    feature_growth_reasons.append(
+                        f"Biến động đặc trưng mạng: IP đích {base_ips} -> {cur_ips}"
+                    )
+
+            if domain == "ENDPOINT" and has_explicit_baseline:
+                for label, key in (
+                    ("đường dẫn tệp", "unique_file_paths_count"),
+                    ("mã hash", "unique_hashes_count"),
+                    ("tiến trình", "unique_processes_count"),
+                ):
+                    base_val = max(1, int(baseline.get(key, 0) or 0))
+                    cur_val = int(cur_feats.get(key, 0) or 0)
+                    if cur_val >= min_ports_floor and cur_val >= base_val * growth_factor:
+                        feature_growth_reasons.append(
+                            f"Biến động đặc trưng Endpoint: {label} {base_val} -> {cur_val}"
+                        )
+
+            live_cnt = int(cur_feats.get("live_event_count", 0) or 0)
+            if has_explicit_baseline or live_cnt >= min_alerts_floor:
+                base_alerts = max(1, int(baseline.get("alert_count", 0) or 0))
+                cur_alerts = int(cur_feats.get("alert_count", 0) or 0)
+                if cur_alerts >= min_alerts_floor and cur_alerts >= base_alerts * growth_factor:
+                    feature_growth_reasons.append(
+                        f"Biến động số lượng cảnh báo: {base_alerts} -> {cur_alerts}"
+                    )
+
+        if feature_growth_reasons:
+            novelty_reasons.extend(feature_growth_reasons)
+            active_case["pending_mitre_refresh"] = True
+            if not already_queued_refresh and reanalysis_count < max_reanalyses:
+                active_case["feature_reanalysis_count"] = reanalysis_count + 1
 
         # Quyết định gọi SLM (Qwen) - Chống kẹt SLM: 0 và kích hoạt theo Information Gain / Burst
         should_call_slm = False
@@ -1158,6 +1281,8 @@ def finalize_case_analysis(
     has_blocked_ip: bool = False,
     endpoint_response: Optional[str] = None,
     reset_verdict_history: bool = False,
+    reset_mitre_tags: bool = False,
+    crosscheck_warning: Optional[str] = None,
     alert_id: Optional[str] = None,
     file_path: Optional[str] = None,
     primary_hash: Optional[str] = None,
@@ -1184,6 +1309,9 @@ def finalize_case_analysis(
             case["ti_summary"] = None
             case["summary"] = ""
             case["summary_verdict_rank"] = 0
+            case["feature_reanalysis_count"] = 0
+            case["last_slm_features"] = {}
+            case.pop("feature_crosscheck_warning", None)
         else:
             case.setdefault("verdict_history", []).append(norm_verdict)
             if "summary_verdict_rank" not in case:
@@ -1193,11 +1321,47 @@ def finalize_case_analysis(
                 case["ti_entries"] = _split_dedup_ti(case.get("ti_summary"))
         case["verdict"] = compute_worst_verdict(case["verdict_history"])
 
+        if reset_verdict_history or reset_mitre_tags:
+            case["mitre_tags"] = []
+            case["seen_mitre_ids"] = []
+            preserved_raw = []
+            for inc_alert in (case.get("incident_alerts") or []):
+                if not isinstance(inc_alert, dict):
+                    continue
+                if str(inc_alert.get("rule_id") or "").strip() == "100101":
+                    continue
+                raw_m = inc_alert.get("mitre") or inc_alert.get("mitre_ids")
+                if isinstance(raw_m, list):
+                    preserved_raw.extend(raw_m)
+                elif raw_m:
+                    preserved_raw.append(raw_m)
+            if preserved_raw:
+                preserved_tags = extract_mitre_tags("", alert_mitre=preserved_raw)
+                for tag in preserved_tags:
+                    if tag and tag not in case["mitre_tags"]:
+                        case["mitre_tags"].append(tag)
+                for code in _extract_mitre_codes(preserved_tags):
+                    if code not in case["seen_mitre_ids"]:
+                        case["seen_mitre_ids"].append(code)
+
         if mitre_tags:
             existing_mitre = case.setdefault("mitre_tags", [])
+            existing_codes = set(_extract_mitre_codes(existing_mitre))
             for tag in mitre_tags:
-                if tag and tag not in existing_mitre:
+                if not tag:
+                    continue
+                tag_codes = _extract_mitre_codes([tag])
+                if tag not in existing_mitre:
+                    if len(tag_codes) == 1 and tag_codes[0] in existing_codes:
+                        bare_idx = next(
+                            (i for i, t in enumerate(existing_mitre) if str(t).strip().upper() == tag_codes[0]),
+                            None,
+                        )
+                        if bare_idx is not None and len(str(tag).strip()) > len(str(existing_mitre[bare_idx]).strip()):
+                            existing_mitre[bare_idx] = tag
+                        continue
                     existing_mitre.append(tag)
+                    existing_codes.update(tag_codes)
             for code in _extract_mitre_codes(mitre_tags):
                 if code not in case.setdefault("seen_mitre_ids", []):
                     case["seen_mitre_ids"].append(code)
@@ -1255,6 +1419,12 @@ def finalize_case_analysis(
                 actions.append(act_str)
         if endpoint_response and endpoint_response not in actions:
             actions.append(endpoint_response)
+
+        case["last_slm_features"] = _extract_feature_snapshot(case)
+        if crosscheck_warning:
+            case["feature_crosscheck_warning"] = str(crosscheck_warning).strip()
+        elif crosscheck_warning == "":
+            case.pop("feature_crosscheck_warning", None)
 
         evaluate_and_escalate_severity(case, allow_downgrade=reset_verdict_history)
         correlate_cross_domain_cases(now_ts)

@@ -14,6 +14,7 @@ from core.case_manager import (
     extract_ports_from_alert,
 )
 from core.models import AlertEvent, safe_get, normalize_hash
+from core.case_features import extract_network_packet_info, record_network_event
 from core.network_utils import is_valid_ip
 from web.state import log_event
 
@@ -533,6 +534,27 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
     # - Với FIM giữ nguyên cooldown 60s cho cặp (agent, file, hash)
     # - Với cảnh báo mạng dùng ngưỡng 2s để luồng alert hợp lệ đi qua Case Manager gom nhóm & đếm số lượng mà không lặp SLM
     now = time.time()
+    if not is_fim and is_valid_ip(src_ip):
+        try:
+            pkt_info = extract_network_packet_info(data, full_log)
+            rec_src_port = _sp or pkt_info.get("src_port", 0)
+            rec_dest_port = _dp or pkt_info.get("dest_port", 0)
+            rec_dest_ip = dest_ip if is_valid_ip(dest_ip) else pkt_info.get("dest_ip", "")
+            record_network_event(
+                src_ip=src_ip,
+                dest_ip=rec_dest_ip,
+                src_port=rec_src_port,
+                dest_port=rec_dest_port,
+                proto=pkt_info.get("proto", ""),
+                tcp_flags=pkt_info.get("tcp_flags", ""),
+                is_tcp_syn=pkt_info.get("is_tcp_syn"),
+                rule_id=rule_id,
+                action=pkt_info.get("action", ""),
+                ts=now,
+            )
+        except Exception:
+            pass
+
     cooldown_window = ALERT_COOLDOWN_SECONDS if is_fim else 2
     if is_fim:
         cooldown_key = ("fim", agent_name, file_path or "unknown", primary_hash or "none")

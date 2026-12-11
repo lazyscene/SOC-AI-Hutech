@@ -283,6 +283,29 @@ def tool_lookup_mitre_attack(technique_id_or_keyword: str):
                         f"Tactic: {t.get('tactic')} | Mô tả: {t.get('description')} | "
                         f"Khắc phục: {t.get('mitigation')}")[:400]
 
+        if not re.fullmatch(r"t\d{4}(?:\.\d{3})?", q_lower):
+            tokens = list(dict.fromkeys(tok for tok in re.findall(r"[a-z0-9]+", q_lower) if len(tok) >= 2))
+            if len(tokens) >= 2:
+                best_entry = None
+                best_score = 0
+                for tid, t in kb.items():
+                    blob = " ".join([
+                        str(tid),
+                        str(t.get("name", "")),
+                        str(t.get("tactic", "")),
+                        str(t.get("description", "")),
+                    ]).lower()
+                    score = sum(1 for tok in tokens if tok in blob)
+                    if score > best_score:
+                        best_score = score
+                        best_entry = t
+                if best_entry and (best_score == len(tokens) or (best_score >= 2 and best_score / len(tokens) >= 0.6)):
+                    return (
+                        f"[MITRE ATT&CK] [{best_entry.get('id')} - {best_entry.get('name')}] | "
+                        f"Tactic: {best_entry.get('tactic')} | Mô tả: {best_entry.get('description')} | "
+                        f"Khắc phục: {best_entry.get('mitigation')}"
+                    )[:400]
+
     except Exception as e:
         log_event("ERROR", f"Lỗi tra cứu MITRE ATT&CK: {e}")
 

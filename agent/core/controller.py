@@ -1,12 +1,21 @@
 import os
+import re
 import json
 import time
 import threading
 from datetime import datetime
-from typing import Dict, Tuple
+from typing import Dict, List, Optional, Tuple
 from core.llm import call_ollama
+from core.case_features import compute_case_features, extract_network_packet_info, format_features_for_prompt
 from core.models import is_empty_file_hash
-from core.parsers import parse_verdict, extract_mitre_tags, extract_ti_summary
+from core.parsers import (
+    parse_verdict,
+    extract_mitre_tags,
+    extract_ti_summary,
+    parse_structured_ai_output,
+    format_structured_summary,
+    _load_mitre_kb,
+)
 from core.network_utils import is_external_wan_ip
 from core.case_manager import (
     ingest_alert_into_case,
@@ -35,6 +44,240 @@ from web.state import STATE, log_event, get_agent_memory_context, save_persisten
 _CASE_EXEC_LOCKS_GUARD = threading.Lock()
 _CASE_EXEC_LOCKS: Dict[str, threading.RLock] = {}
 _ACTIVE_CASE_REPLAYS: set = set()
+_MITRE_TAG_ID_RE = re.compile(r"\b(T1\d{3}(?:\.\d{3})?)\b", re.IGNORECASE)
+_CONTRADICTED_L3_L4_TACTICS = {
+    "lateral movement",
+    "credential access",
+    "persistence",
+    "initial access",
+    "execution",
+    "command and control",
+    "defense evasion",
+}
+_L7_AUTH_INDICATORS = (
+    "http/",
+    "get /",
+    "post /",
+    "put /",
+    "ssh",
+    "sshd",
+    "failed password",
+    "accepted password",
+    "logon",
+    "login",
+    "auth",
+    "sql",
+    "sqli",
+    "xss",
+    "webshell",
+    "rce",
+    "exploit",
+    "execve",
+    "powershell",
+    "cmd.exe",
+)
+
+
+def _get_crosscheck_min_dest_ports() -> int:
+    try:
+        return max(1, int(float(os.getenv("SOC_CROSSCHECK_MIN_DEST_PORTS", "5") or "5")))
+    except Exception:
+        return 5
+
+
+def _get_max_crosscheck_retries() -> int:
+    try:
+        return max(0, int(float(os.getenv("SOC_MAX_CROSSCHECK_RETRIES", "1") or "1")))
+    except Exception:
+        return 1
+
+
+def _is_coalesce_enabled() -> bool:
+    raw = os.getenv("SOC_COALESCE_ENABLED", "true").strip().lower()
+    if not raw:
+        return True
+    return raw in ("1", "true", "yes", "on")
+
+
+def _get_coalesce_timeout_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("SOC_COALESCE_TIMEOUT_SECONDS", "2.5") or "2.5"))
+    except Exception:
+        return 2.5
+
+
+def _get_coalesce_poll_seconds() -> float:
+    try:
+        return max(0.01, float(os.getenv("SOC_COALESCE_POLL_SECONDS", "0.15") or "0.15"))
+    except Exception:
+        return 0.15
+
+
+def _get_coalesce_early_exit_ports() -> int:
+    raw = os.getenv("SOC_COALESCE_EARLY_EXIT_PORTS", "").strip()
+    if not raw:
+        return _get_crosscheck_min_dest_ports()
+    try:
+        return max(1, int(float(raw)))
+    except Exception:
+        return _get_crosscheck_min_dest_ports()
+
+
+def _maybe_coalesce_initial_filterlog_syn(
+    case_obj: Optional[dict],
+    alert_summary: Optional[dict],
+    src_ip: str,
+    is_new_case: bool,
+) -> None:
+    """
+    Micro-coalesce ngắn hạn CHỈ cho gói TCP SYN rule 100101 đầu tiên mở Case mới,
+    giúp gom thêm các gói burst trong ~0.15s-2.5s trước lượt phân tích AI đầu tiên.
+    """
+    if not _is_coalesce_enabled() or not is_new_case:
+        return
+    if not isinstance(case_obj, dict) or not isinstance(alert_summary, dict):
+        return
+    if alert_summary.get("_replay_case_id") or alert_summary.get("_followup_slm"):
+        return
+    if str(alert_summary.get("rule_id") or "").strip() != "100101":
+        return
+
+    clean_src = str(src_ip or "").strip()
+    if not clean_src or clean_src.lower() in ("unknown", "none", "n/a", ""):
+        return
+
+    timeout = _get_coalesce_timeout_seconds()
+    if timeout <= 0:
+        return
+
+    case_obj["is_coalescing"] = True
+    try:
+        pkt = extract_network_packet_info(alert_summary, str(alert_summary.get("full_log") or ""))
+        if not pkt.get("is_tcp_syn"):
+            return
+
+        poll_s = _get_coalesce_poll_seconds()
+        early_ports = _get_coalesce_early_exit_ports()
+        deadline = time.monotonic() + timeout
+        while True:
+            feats = compute_case_features(case_obj, src_ip=clean_src)
+            if int(feats.get("unique_dest_ports_count", 0) or 0) >= early_ports:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_s, remaining))
+    except Exception as ex:
+        log_event("WARNING", f"[{case_obj.get('id', '?')}] Lỗi micro-coalesce: {ex}")
+    finally:
+        case_obj.pop("is_coalescing", None)
+
+
+def _is_pure_blocked_l3_l4_network_evidence(alert_summary: Optional[dict], case_obj: Optional[dict]) -> bool:
+    alerts: List[dict] = []
+    if isinstance(alert_summary, dict):
+        alerts.append(alert_summary)
+    if isinstance(case_obj, dict):
+        for item in (case_obj.get("incident_alerts") or []):
+            if isinstance(item, dict):
+                alerts.append(item)
+    if not alerts:
+        return False
+
+    for item in alerts:
+        if item.get("process_name") or item.get("file_path") or item.get("encoded_payload"):
+            return False
+        rid = str(item.get("rule_id") or "").strip()
+        full_log_low = str(item.get("full_log") or "").lower()
+        title_low = str(item.get("title") or "").lower()
+        is_filterlog = "filterlog" in full_log_low
+        if rid != "100101" and not is_filterlog:
+            return False
+        if any(marker in title_low for marker in _L7_AUTH_INDICATORS):
+            return False
+        if not is_filterlog and any(marker in full_log_low for marker in _L7_AUTH_INDICATORS):
+            return False
+    return True
+
+
+def _check_mitre_feature_consistency(
+    mitre_tags: Optional[List[str]],
+    features: Optional[dict],
+    alert_summary: Optional[dict],
+    case_obj: Optional[dict],
+) -> Optional[str]:
+    """
+    Đối chiếu logic giữa nhãn MITRE do AI chọn và thống kê đặc trưng thực tế.
+    Chỉ phát hiện mâu thuẫn để yêu cầu AI đánh giá lại; KHÔNG BAO GIỜ tự ghi đè nhãn.
+    """
+    if not isinstance(features, dict):
+        return None
+    domain = str(features.get("domain") or (case_obj.get("domain") if isinstance(case_obj, dict) else "") or "").upper()
+    if domain != "NETWORK":
+        return None
+
+    min_ports = _get_crosscheck_min_dest_ports()
+    port_count = int(features.get("unique_dest_ports_count", 0) or 0)
+    if port_count < min_ports:
+        return None
+    if not _is_pure_blocked_l3_l4_network_evidence(alert_summary, case_obj):
+        return None
+
+    tag_ids: List[str] = []
+    for tag in (mitre_tags or []):
+        for tid in _MITRE_TAG_ID_RE.findall(str(tag)):
+            tid_u = tid.upper()
+            if tid_u not in tag_ids:
+                tag_ids.append(tid_u)
+
+    alert_mitre_ids = set()
+    if isinstance(alert_summary, dict):
+        raw_am = alert_summary.get("mitre") or alert_summary.get("mitre_ids") or []
+        if isinstance(raw_am, str):
+            raw_am = [raw_am]
+        if isinstance(raw_am, list):
+            for m in raw_am:
+                for tid in _MITRE_TAG_ID_RE.findall(str(m)):
+                    alert_mitre_ids.add(tid.upper())
+
+    kb = _load_mitre_kb()
+    has_discovery = False
+    contradicted_ids: List[str] = []
+    unknown_kb_ids: List[str] = []
+    for tid in tag_ids:
+        if tid not in kb and tid not in alert_mitre_ids:
+            unknown_kb_ids.append(tid)
+        tactic_raw = str((kb.get(tid) or {}).get("tactic") or "")
+        tactics = [t.strip().lower() for t in tactic_raw.split(",") if t.strip()]
+        if any("discovery" in t for t in tactics):
+            has_discovery = True
+        if any(t in _CONTRADICTED_L3_L4_TACTICS for t in tactics):
+            contradicted_ids.append(tid)
+
+    if tag_ids and has_discovery and not contradicted_ids and not unknown_kb_ids:
+        return None
+
+    ip_count = int(features.get("unique_dest_ips_count", 0) or 0)
+    syn_pct = round(float(features.get("syn_ratio", 0.0) or 0.0) * 100.0, 1)
+    pps = float(features.get("packets_per_second", 0.0) or 0.0)
+    tags_disp = ", ".join(mitre_tags) if mitre_tags else "rỗng"
+    reasons: List[str] = []
+    if unknown_kb_ids:
+        reasons.append(
+            f"mã MITRE {', '.join(unknown_kb_ids)} không tồn tại trong cơ sở tri thức MITRE ATT&CK KB của hệ thống "
+            f"(vui lòng chỉ chọn mã kỹ thuật hợp lệ từ kết quả tra cứu KB / tool_lookup_mitre_attack)"
+        )
+    if not tag_ids or not has_discovery or contradicted_ids:
+        reasons.append(
+            f"toàn bộ cảnh báo hiện có chỉ là lưu lượng tầng mạng L3/L4 bị firewall chặn (không có payload L7 hay bằng chứng xác thực/đăng nhập), "
+            f"nhưng thống kê ghi nhận {port_count} cổng đích khác nhau trên {ip_count} IP đích "
+            f"(tỉ lệ TCP SYN: {syn_pct:.1f}%, tốc độ: {pps:.2f} gói/s)"
+        )
+    return (
+        f"Phát hiện mâu thuẫn giữa nhãn MITRE ATT&CK ({tags_disp}) và dữ liệu thống kê / KB thực tế: "
+        + "; ".join(reasons)
+        + ". Vui lòng đánh giá lại dựa trên đặc trưng hành vi tầng mạng thực tế và các kỹ thuật hợp lệ trong KB."
+    )
 
 
 def _get_case_exec_lock(case_id: str) -> threading.RLock:
@@ -123,6 +366,7 @@ def run_agent_loop(alert_summary: dict):
     # =========================================================================
     if replay_case_id and get_case_by_id(replay_case_id):
         case_obj = get_case_by_id(replay_case_id)
+        is_new_case = False
         should_call_slm = True
         slm_reason = alert_summary.get("_followup_reason") or f"Replay kiểm toán {replay_case_id}"
         current_alert_id = alert_summary.get("alert_id")
@@ -130,6 +374,7 @@ def run_agent_loop(alert_summary: dict):
     else:
         case_info = ingest_alert_into_case(alert_summary)
         case_obj = case_info["case"]
+        is_new_case = bool(case_info.get("is_new_case"))
         should_call_slm = case_info["should_call_slm"]
         slm_reason = case_info["reason"]
         current_alert_id = case_info.get("alert_id")
@@ -151,6 +396,12 @@ def run_agent_loop(alert_summary: dict):
         case_obj["is_analyzing"] = True
         case_obj["analyzing_since_ts"] = time.time()
         try:
+            _maybe_coalesce_initial_filterlog_syn(
+                case_obj=case_obj,
+                alert_summary=alert_summary,
+                src_ip=src_ip,
+                is_new_case=is_new_case,
+            )
             _execute_case_analysis_step(
                 alert_summary=alert_summary,
                 case_obj=case_obj,
@@ -217,6 +468,7 @@ def _execute_case_analysis_step(
     is_malicious_redrop: bool = False,
 ):
     is_manual_replay = bool(replay_case_id) and not bool(alert_summary.get("_followup_slm"))
+    pending_mitre_refresh = bool(case_obj.pop("pending_mitre_refresh", False))
     src_ip = alert_summary.get("src_ip", "unknown")
     agent_id = str(alert_summary.get("agent_id") or "000")
     agent_name = str(alert_summary.get("agent") or "endpoint")
@@ -311,25 +563,24 @@ def _execute_case_analysis_step(
             "5. PHAN UNG MAY TRAM 2 GIAI DOAN (Wazuh Active Response tool_wazuh_endpoint_response — CHI KHI Giai doan 1 da kich hoat va da co bang chung doc hai/co lap):\n"
             "   - Neu Giai doan 1 da kich hoat va tep doc hai CHUA DUOC THUC THI hoac KHONG CO KHA NANG LAY LAN NGANG, goi tool_wazuh_endpoint_response(action='release_isolation') de MO CO LAP MANG nhung VAN GIU CACH LY FILE.\n"
             "   - Neu ma doc DA DUOC THUC THI (co tien trinh Sysmon/Auditd/PowerShell/Reverse shell) VA CO NGUY CO LAY LAN / KET NOI C2 (T1021, T1570, T1059), goi tool_wazuh_endpoint_response(action='keep_isolated') de GIU CO LAP MANG.\n"
-            "6. Cuoi cung, ket luan bang tieng Viet theo dinh dang ro rang:\n"
-            "   - Phan quyet: <chi ghi DUNG 1 nhan: TRUE POSITIVE hoac FALSE POSITIVE hoac SUSPICIOUS hoac UNKNOWN; dat tren 1 dong rieng, KHONG dat trong bang Markdown va KHONG kem nhan khac trong ngoac>\n"
-            "   - MITRE ATT&CK: [Ma & Ten ky thuat neu co bang chung ro rang]\n"
-            "   - Threat Intelligence: [Ket qua TI Hash]\n"
-            "   - Nguyen nhan & Bien phap: ..."
+            "6. Cuoi cung, tra ve DUY NHAT mot doi tuong JSON hop le (khong kem van ban ngoai JSON) theo cau truc:\n"
+            '   {"verdict": "<1 nhan ket luan>", "mitre": ["T1xxx"], "threat_intelligence": "<ket qua TI Hash>", "reasoning": "<nguyen nhan & bien phap bang tieng Viet>"}\n'
+            '   - "verdict" CHI duoc la 1 trong 4 gia tri: "TRUE POSITIVE", "FALSE POSITIVE", "SUSPICIOUS", "UNKNOWN".\n'
+            '   - "mitre" la mang JSON cac ma ky thuat ATT&CK co bang chung truc tiep trong su kien nay (neu khong co hoac khong xac nhan thi de []).'
         )
     else:
         system_prompt = (
             "Ban la AI SOC Analyst tu hanh cap cao. Day la canh bao TAN CONG MANG (Network IDS / Firewall) tu pfSense/Suricata/Wazuh:\n"
             "1. Kiem tra danh tieng IP nguon tan cong (src_ip) bang tool_check_ip_reputation va tool_check_ip_context.\n"
             "2. Neu co chuoi Base64 hoac command ma hoa, goi tool_decode_base64 de giai ma.\n"
-            "3. Chu dong tra cuu ky thuat MITRE ATT&CK bang tool_lookup_mitre_attack (vi du: T1046 cho Scan/Nmap, T1110 cho Brute Force, T1190 cho Web Attack/RCE).\n"
+            "3. Chon ky thuat MITRE ATT&CK DUA TREN thong ke dac trung ky thuat thuc te (so cong dich, so IP dich, ti le TCP SYN, toc do goi/s) va bang chung log goc; co the dung tool_lookup_mitre_attack de xac minh mo ta ky thuat.\n"
+            "   - QUY TAC BANG CHUNG TANG MANG (L3/L4 vs L7): Neu chi co goi tin tang mang L3/L4 bi firewall chan (nhu filterlog TCP/UDP) ma KHONG co payload ung dung L7, URI HTTP, tien trinh endpoint hay log xac thuc/dang nhap, TUYET DOI KHONG suy dien cac ky thuat tang ung dung L7, chiem quyen he thong, hay xac thuc/dang nhap.\n"
             "4. HANH DONG CHAN FIREWALL BAT BUOC: Neu canh bao la hanh vi quet mang (Nmap/Scan/RDP Probe), tan cong Web, Brute-force, hoac ket noi trai phep tu IP thuoc mang WAN ben ngoai (192.168.63.x) hoac Internet (va IP nguon co Verdict MALICIOUS hoac SUSPICIOUS / ATTACKER), BAT BUOC goi ngay tool_block_firewall_ip de chan src_ip tren pfSense va ket luan TRUE POSITIVE!\n"
             "5. AN TOAN FIREWALL: Chi chan src_ip cua ke tan cong, TUYET DOI KHONG chan victim_ip/dest_ip.\n"
-            "6. Cuoi cung, ket luan bang tieng Viet theo dinh dang ro rang:\n"
-            "   - Phan quyet: <chi ghi DUNG 1 nhan: TRUE POSITIVE hoac FALSE POSITIVE hoac SUSPICIOUS hoac UNKNOWN; dat tren 1 dong rieng, KHONG dat trong bang Markdown va KHONG kem nhan khac trong ngoac>\n"
-            "   - MITRE ATT&CK: [Ma & Ten ky thuat]\n"
-            "   - Threat Intelligence: [Ket qua TI IP/Hash]\n"
-            "   - Nguyen nhan & Bien phap: ..."
+            "6. Cuoi cung, tra ve DUY NHAT mot doi tuong JSON hop le (khong kem van ban ngoai JSON) theo cau truc:\n"
+            '   {"verdict": "<1 nhan ket luan>", "mitre": ["T1xxx"], "threat_intelligence": "<ket qua TI IP/Hash>", "reasoning": "<nguyen nhan & bien phap bang tieng Viet>"}\n'
+            '   - "verdict" CHI duoc la 1 trong 4 gia tri: "TRUE POSITIVE", "FALSE POSITIVE", "SUSPICIOUS", "UNKNOWN".\n'
+            '   - "mitre" la mang JSON cac ma ky thuat ATT&CK co bang chung thuc te trong su kien nay; KHONG dua vao "mitre" cac ma bi loai tru hoac chua du bang chung.'
         )
 
     # Làm gọn payload gửi cho LLM để tránh hiểu nhầm agent_ip="unknown" của Syslog là sự kiện FIM
@@ -338,6 +589,7 @@ def _execute_case_analysis_step(
     prompt_payload.pop("_followup_slm", None)
     prompt_payload.pop("_followup_reason", None)
     prompt_payload.pop("_reset_verdict_history", None)
+    prompt_payload.pop("_managed_by_replay", None)
     if not is_fim and src_ip not in ["unknown", None, ""]:
         prompt_payload.pop("file_path", None)
         prompt_payload.pop("event_type", None)
@@ -357,6 +609,22 @@ def _execute_case_analysis_step(
     )
     if memory_ctx:
         user_prompt += f"\n{memory_ctx}"
+
+    case_features = compute_case_features(
+        case_obj,
+        src_ip=src_ip if not is_endpoint_event else None,
+    )
+    case_obj["features"] = case_features
+    features_ctx = format_features_for_prompt(case_features)
+    if features_ctx:
+        user_prompt += f"\n[Thong ke dac trung ky thuat (Facts Only)]:\n{features_ctx}"
+
+    if is_manual_replay:
+        user_prompt += (
+            "\n[Che do Replay Kiem toan Khach quan]: Hay danh gia lai KHACH QUAN toan bo bang chung goc "
+            "va thong ke dac trung ky thuat cua Case. TUYET DOI KHONG ket luan FALSE POSITIVE "
+            "chi vi IP nguon da nam trong danh sach chan SOC_BLOCKLIST hay da duoc xu ly truoc do."
+        )
     if is_endpoint_event and not reset_verdict_history and case_obj.get("analysis_history"):
         prior_artifacts = []
         seen_prior = set()
@@ -445,7 +713,10 @@ def _execute_case_analysis_step(
             if not content_val:
                 messages.append({
                     "role": "user",
-                    "content": "Hãy tổng hợp các kết quả tra cứu TI & Tool ở trên và đưa ra kết luận theo định dạng:\n- Phan quyet: [TRUE POSITIVE | FALSE POSITIVE | SUSPICIOUS | UNKNOWN]\n- MITRE ATT&CK: [Mã & Tên]\n- Threat Intelligence: [Kết quả TI]\n- Nguyen nhan & Bien phap: ..."
+                    "content": (
+                        "Hay tong hop cac ket qua tra cuu TI & Tool o tren va tra ve DUY NHAT mot doi tuong JSON hop le:\n"
+                        '{"verdict": "<1 nhan: TRUE POSITIVE | FALSE POSITIVE | SUSPICIOUS | UNKNOWN>", "mitre": ["<ma MITRE co bang chung>"], "threat_intelligence": "<ket qua TI>", "reasoning": "<nguyen nhan & bien phap bang tieng Viet>"}'
+                    ),
                 })
                 try:
                     summary_resp = call_ollama(messages, None)
@@ -557,6 +828,72 @@ def _execute_case_analysis_step(
         ti_summary=ti_summary,
         primary_hash=primary_hash
     )
+
+    max_crosscheck_retries = _get_max_crosscheck_retries()
+    crosscheck_warning = _check_mitre_feature_consistency(
+        mitre_tags,
+        case_features,
+        alert_summary,
+        case_obj,
+    )
+    crosscheck_reasked = False
+    retry_idx = 0
+    while crosscheck_warning and retry_idx < max_crosscheck_retries:
+        retry_idx += 1
+        crosscheck_reasked = True
+        log_event("WARNING", f"[{case_obj['id']}] Cross-check lần {retry_idx}: {crosscheck_warning}")
+        kb_tool_evidence: List[str] = []
+        for item in tool_history:
+            if item.get("name") == "tool_lookup_mitre_attack":
+                kb_out = str(item.get("content", "")).strip()
+                if "[MITRE ATT&CK] [" in kb_out and "Không tìm thấy" not in kb_out and kb_out not in kb_tool_evidence:
+                    kb_tool_evidence.append(kb_out)
+        kb_block = ""
+        if kb_tool_evidence:
+            kb_block = (
+                "\n[Ket qua tra cuu MITRE ATT&CK KB hop le da co trong phien nay]:\n"
+                + "\n".join(f"- {entry}" for entry in kb_tool_evidence)
+                + "\n"
+            )
+        retry_prompt = (
+            f"[Kiem tra tinh nhat quan bang chung (Cross-Check #{retry_idx})]: {crosscheck_warning}\n"
+            f"{features_ctx}\n"
+            f"{kb_block}"
+            "Hay danh gia lai khach quan dua tren thong ke thuc te va bang chung log goc (L3/L4 vs L7), "
+            "giu suy luan ngan gon va tra ve DUY NHAT mot doi tuong JSON hop le:\n"
+            '{"verdict": "<1 nhan: TRUE POSITIVE | FALSE POSITIVE | SUSPICIOUS | UNKNOWN>", "mitre": ["<ma MITRE hop le trong KB>"], "threat_intelligence": "<ket qua TI>", "reasoning": "<ly do bang tieng Viet>"}'
+        )
+        messages.append({"role": "user", "content": retry_prompt})
+        try:
+            retry_resp = call_ollama(messages, None)
+            r_msg = retry_resp.get("message", {})
+            messages.append(r_msg)
+            r_text = (r_msg.get("content") or r_msg.get("thinking") or "").strip()
+            if r_text:
+                final_text = r_text
+                mitre_tags = extract_mitre_tags(final_text, alert_summary.get("mitre"), tool_history)
+                verdict = parse_verdict(
+                    final_text,
+                    has_blocked_ip=has_blocked_ip,
+                    is_fim=is_fim,
+                    ti_summary=ti_summary,
+                    primary_hash=primary_hash,
+                )
+        except Exception as ex:
+            log_event("WARNING", f"[{case_obj['id']}] Lỗi khi re-ask cross-check: {ex}")
+            break
+        crosscheck_warning = _check_mitre_feature_consistency(
+            mitre_tags,
+            case_features,
+            alert_summary,
+            case_obj,
+        )
+
+    if crosscheck_warning:
+        log_event("WARNING", f"[{case_obj['id']}] {crosscheck_warning}")
+        case_obj["feature_crosscheck_warning"] = crosscheck_warning
+    else:
+        case_obj.pop("feature_crosscheck_warning", None)
 
     # Cơ chế đảm bảo thực thi chặn tự động (Deterministic SOAR Enforcement) khi phát hiện tấn công mạng từ WAN Attacker
     if (not is_manual_replay and not is_fim and not has_blocked_ip and
@@ -698,16 +1035,29 @@ def _execute_case_analysis_step(
         elif verdict == "UNKNOWN":
             STATE["stats"]["unknown"] += 1
 
+    parsed_output = parse_structured_ai_output(final_text)
+    summary_payload = dict(parsed_output) if isinstance(parsed_output, dict) else None
+    if summary_payload is not None:
+        if verdict and (not summary_payload.get("verdict") or (has_blocked_ip and verdict == "TRUE POSITIVE")):
+            summary_payload["verdict"] = verdict
+        if mitre_tags:
+            summary_payload["mitre"] = mitre_tags
+    formatted_summary = format_structured_summary(summary_payload, final_text)
+
+    replace_mitre = pending_mitre_refresh or (crosscheck_reasked and not crosscheck_warning)
+
     # Cập nhật Case Management & Liên kết đa miền
     finalize_case_analysis(
         case_obj["id"],
         verdict=verdict,
         mitre_tags=mitre_tags,
         ti_summary=ti_summary,
-        summary_text=final_text,
+        summary_text=formatted_summary,
         has_blocked_ip=has_blocked_ip,
         endpoint_response=endpoint_response_summary,
         reset_verdict_history=reset_verdict_history,
+        reset_mitre_tags=replace_mitre,
+        crosscheck_warning=crosscheck_warning or "",
         alert_id=current_alert_id,
         file_path=file_path,
         primary_hash=primary_hash,
@@ -717,7 +1067,7 @@ def _execute_case_analysis_step(
     if managed_by_replay:
         case_obj["is_analyzing"] = True
 
-    log_event("VERDICT", f"[{case_obj['id']}][{verdict}] {final_text[:120]}...")
+    log_event("VERDICT", f"[{case_obj['id']}][{verdict}] {formatted_summary[:120]}...")
     STATE["decisions"].appendleft({
         "case_id": case_obj["id"],
         "time": format_vn_time(),
@@ -733,7 +1083,7 @@ def _execute_case_analysis_step(
         "mitre": mitre_tags,
         "ti_summary": ti_summary,
         "endpoint_response": endpoint_response_summary,
-        "summary": final_text
+        "summary": formatted_summary
     })
     save_persistent_state()
 

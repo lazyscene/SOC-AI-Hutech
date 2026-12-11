@@ -5,6 +5,7 @@ import threading
 from collections import deque
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+from core.case_features import compute_case_features, format_features_for_prompt
 
 os.environ.setdefault("TZ", "Asia/Ho_Chi_Minh")
 if hasattr(time, "tzset"):
@@ -307,10 +308,22 @@ def get_agent_memory_context(
                 f"Lưu ý: Đánh giá ĐỘC LẬP tệp/tiến trình hiện tại theo bằng chứng riêng, KHÔNG suy diễn từ verdict của tệp khác trên cùng máy."
             )
         else:
+            feat_note = ""
+            if str(active_case.get("domain") or "").upper() == "NETWORK":
+                try:
+                    feats = compute_case_features(
+                        active_case,
+                        src_ip=clean_src if has_valid_src else None,
+                    )
+                    feat_txt = format_features_for_prompt(feats)
+                    if feat_txt:
+                        feat_note = "\n" + feat_txt
+                except Exception:
+                    feat_note = ""
             notes.append(
                 f"- [Case Memory] Case {active_case.get('id')} ({active_case.get('domain')}) hiện đã gom "
                 f"{active_case.get('alert_count', 1)} alerts, các mục tiêu: {victims or 'N/A'}, "
-                f"Verdict hiện tại: {active_case.get('verdict', 'UNKNOWN')}, Severity: {active_case.get('severity', 'LOW')}{rel_info}."
+                f"Verdict hiện tại: {active_case.get('verdict', 'UNKNOWN')}, Severity: {active_case.get('severity', 'LOW')}{rel_info}.{feat_note}"
             )
 
     # 4. Trí nhớ Lịch sử Sự cố (decisions) - tối đa 2 sự cố gần nhất khớp ngữ cảnh
