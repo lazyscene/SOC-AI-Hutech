@@ -321,19 +321,18 @@ def is_case_busy(case_id: str) -> bool:
     clean_id = str(case_id or "").strip()
     if not clean_id:
         return False
-    case_obj = get_case_by_id(clean_id)
     exec_lock = _get_case_exec_lock(clean_id)
-    got_exec_lock = exec_lock.acquire(blocking=False)
+    if not exec_lock.acquire(blocking=False):
+        return True
     try:
-        if not got_exec_lock:
-            return True
-        with _CASE_EXEC_LOCKS_GUARD:
-            if clean_id in _ACTIVE_CASE_REPLAYS:
-                return True
-            return bool(case_obj and case_obj.get("is_analyzing"))
+        with _CASE_LOCK:
+            case_obj = get_case_by_id(clean_id)
+            with _CASE_EXEC_LOCKS_GUARD:
+                if clean_id in _ACTIVE_CASE_REPLAYS:
+                    return True
+                return bool(case_obj and case_obj.get("is_analyzing"))
     finally:
-        if got_exec_lock:
-            exec_lock.release()
+        exec_lock.release()
 
 
 def try_start_case_replay(case_id: str, finding_id: Optional[str] = None) -> Tuple[bool, bool, str]:
@@ -343,36 +342,36 @@ def try_start_case_replay(case_id: str, finding_id: Optional[str] = None) -> Tup
     """
     clean_id = str(case_id or "").strip()
     clean_finding_id = str(finding_id or "").strip() or None
-    case_obj = get_case_by_id(clean_id)
+    with _CASE_LOCK:
+        case_obj = get_case_by_id(clean_id)
     if not case_obj:
         return False, False, f"Không tìm thấy Case {case_id}."
 
     exec_lock = _get_case_exec_lock(clean_id)
-    got_exec_lock = exec_lock.acquire(blocking=False)
-    try:
-        if not got_exec_lock:
-            return (
-                False,
-                True,
-                f"Case {clean_id} đang được AI phân tích/replay ở luồng khác. Vui lòng đợi hoàn tất rồi thử lại.",
-            )
-        with _CASE_EXEC_LOCKS_GUARD:
-            if clean_id in _ACTIVE_CASE_REPLAYS or case_obj.get("is_analyzing"):
-                return (
-                    False,
-                    True,
-                    f"Case {clean_id} đang được AI phân tích/replay ở luồng khác. Vui lòng đợi hoàn tất rồi thử lại.",
-                )
-            case_obj["is_analyzing"] = True
-            case_obj["analyzing_since_ts"] = time.time()
-            _ACTIVE_CASE_REPLAYS.add(clean_id)
-    finally:
-        if got_exec_lock:
-            exec_lock.release()
+    if not exec_lock.acquire(blocking=False):
+        return (
+            False,
+            True,
+            f"Case {clean_id} đang được AI phân tích/replay ở luồng khác. Vui lòng đợi hoàn tất rồi thử lại.",
+        )
 
-    claimed = True
     try:
         with _CASE_LOCK:
+            case_obj = get_case_by_id(clean_id)
+            if not case_obj:
+                return False, False, f"Không tìm thấy Case {case_id}."
+            with _CASE_EXEC_LOCKS_GUARD:
+                if clean_id in _ACTIVE_CASE_REPLAYS or case_obj.get("is_analyzing"):
+                    return (
+                        False,
+                        True,
+                        f"Case {clean_id} đang được AI phân tích/replay ở luồng khác. Vui lòng đợi hoàn tất rồi thử lại.",
+                    )
+
+            alerts = case_obj.get("incident_alerts") or []
+            if not alerts and not (case_obj.get("findings") or []):
+                return False, False, f"Case {clean_id} chưa có alert gốc để replay."
+
             ensure_case_findings(case_obj, live_features_fn=compute_case_features, format_ts_fn=format_vn_time)
             if clean_finding_id is not None:
                 findings = [f for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
@@ -387,18 +386,24 @@ def try_start_case_replay(case_id: str, finding_id: Optional[str] = None) -> Tup
             if not runnable:
                 return False, False, f"Case {clean_id} chưa có alert gốc để replay."
 
+            case_obj["is_analyzing"] = True
+            case_obj["analyzing_since_ts"] = time.time()
+            with _CASE_EXEC_LOCKS_GUARD:
+                _ACTIVE_CASE_REPLAYS.add(clean_id)
+
         def _worker():
-            try:
-                replay_case_alerts(clean_id, finding_id=clean_finding_id)
-            finally:
-                with _CASE_LOCK:
-                    case_obj["is_analyzing"] = False
-                    case_obj.pop("analyzing_since_ts", None)
+            replay_case_alerts(clean_id, finding_id=clean_finding_id)
+
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception:
+            with _CASE_LOCK:
+                case_obj["is_analyzing"] = False
+                case_obj.pop("analyzing_since_ts", None)
                 with _CASE_EXEC_LOCKS_GUARD:
                     _ACTIVE_CASE_REPLAYS.discard(clean_id)
+            raise
 
-        threading.Thread(target=_worker, daemon=True).start()
-        claimed = False
         scope_desc = f"Finding {clean_finding_id}" if clean_finding_id else f"{len(runnable)} Finding"
         return (
             True,
@@ -406,12 +411,7 @@ def try_start_case_replay(case_id: str, finding_id: Optional[str] = None) -> Tup
             f"Đã kích hoạt Replay kiểm toán (chỉ đọc) cho {clean_id} ({scope_desc}).",
         )
     finally:
-        if claimed:
-            with _CASE_LOCK:
-                case_obj["is_analyzing"] = False
-                case_obj.pop("analyzing_since_ts", None)
-            with _CASE_EXEC_LOCKS_GUARD:
-                _ACTIVE_CASE_REPLAYS.discard(clean_id)
+        exec_lock.release()
 
 def run_agent_loop(alert_summary: dict):
     replay_case_id = alert_summary.get("_replay_case_id")
@@ -1359,29 +1359,35 @@ def replay_case_alerts(case_id: str, finding_id: Optional[str] = None) -> int:
     """Replay kiểm toán (chỉ đọc) Case hoặc 1 Finding bằng cách phân tích lại các cảnh báo đại diện tuần tự dưới khóa per-case."""
     clean_id = str(case_id or "").strip()
     clean_finding_id = str(finding_id or "").strip() or None
-    case_obj = get_case_by_id(clean_id)
-    if not case_obj:
+    if not clean_id:
         return 0
 
     with _get_case_exec_lock(clean_id):
-        ensure_case_findings(case_obj, live_features_fn=compute_case_features, format_ts_fn=format_vn_time)
-        if clean_finding_id is not None:
-            findings = [f for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
-            if not any(f.get("id") == clean_finding_id for f in findings):
-                return 0
-
-        selected = select_findings_for_replay(case_obj, finding_id=clean_finding_id)
-        runnable = [
-            item for item in selected
-            if isinstance(item, dict) and isinstance(item.get("alert_snapshot") or item.get("alert"), dict)
-        ]
-        if not runnable:
-            return 0
-
-        case_obj["is_analyzing"] = True
-        case_obj["analyzing_since_ts"] = time.time()
+        case_obj = None
         try:
-            raw_count = len(case_obj.get("incident_alerts") or [])
+            with _CASE_LOCK:
+                case_obj = get_case_by_id(clean_id)
+                if not case_obj:
+                    return 0
+
+                ensure_case_findings(case_obj, live_features_fn=compute_case_features, format_ts_fn=format_vn_time)
+                if clean_finding_id is not None:
+                    findings = [f for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
+                    if not any(f.get("id") == clean_finding_id for f in findings):
+                        return 0
+
+                selected = select_findings_for_replay(case_obj, finding_id=clean_finding_id)
+                runnable = [
+                    item for item in selected
+                    if isinstance(item, dict) and isinstance(item.get("alert_snapshot") or item.get("alert"), dict)
+                ]
+                if not runnable:
+                    return 0
+
+                case_obj["is_analyzing"] = True
+                case_obj["analyzing_since_ts"] = time.time()
+                raw_count = len(case_obj.get("incident_alerts") or [])
+
             log_event(
                 "CASE",
                 f"🔄 Bắt đầu Replay kiểm toán {clean_id} ({len(runnable)} Finding đại diện từ {raw_count} alerts gốc)...",
@@ -1398,7 +1404,10 @@ def replay_case_alerts(case_id: str, finding_id: Optional[str] = None) -> int:
             return len(runnable)
         finally:
             with _CASE_LOCK:
-                case_obj["is_analyzing"] = False
-                case_obj.pop("analyzing_since_ts", None)
-            with _CASE_EXEC_LOCKS_GUARD:
-                _ACTIVE_CASE_REPLAYS.discard(clean_id)
+                target_case = case_obj or get_case_by_id(clean_id)
+                if target_case is not None:
+                    target_case["is_analyzing"] = False
+                    target_case.pop("analyzing_since_ts", None)
+                    target_case.pop("active_finding_id", None)
+                with _CASE_EXEC_LOCKS_GUARD:
+                    _ACTIVE_CASE_REPLAYS.discard(clean_id)

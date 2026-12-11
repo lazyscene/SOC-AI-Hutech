@@ -7,7 +7,15 @@ if AGENT_DIR not in sys.path:
     sys.path.insert(0, AGENT_DIR)
 
 from core.case_manager import _CASE_LOCK, finalize_case_analysis, ingest_alert_into_case
-from core.controller import is_case_busy, replay_case_alerts, run_agent_loop, try_start_case_replay
+from core.controller import (
+    _ACTIVE_CASE_REPLAYS,
+    _CASE_EXEC_LOCKS_GUARD,
+    _get_case_exec_lock,
+    is_case_busy,
+    replay_case_alerts,
+    run_agent_loop,
+    try_start_case_replay,
+)
 from core.finding_engine import dequeue_next_pending_finding, ensure_case_findings
 from core.safety_gate import reset_safety_rate_limits
 from web.state import STATE
@@ -176,3 +184,95 @@ class TestFindingControllerAndReplay(unittest.TestCase):
         self.assertEqual(case_obj["findings"][1]["verdict"], "TRUE POSITIVE")
         self.assertEqual(case_obj["findings"][1]["slm_calls"], 1)
         self.assertEqual(case_obj["pending_finding_queue"], [])
+
+    def test_try_start_case_replay_returns_busy_when_exec_lock_held_even_if_is_analyzing_false(self):
+        legacy_case = {
+            "id": "CASE-9992",
+            "domain": "NETWORK",
+            "src_ip": "192.168.63.153",
+            "status": "OPEN",
+            "is_analyzing": False,
+            "incident_alerts": [
+                {"alert_id": "ALT-9992-001", "rule_id": "100101", "level": 7, "title": "pfSense Block", "src_ip": "192.168.63.153"}
+            ],
+        }
+        STATE["cases"] = [legacy_case]
+        lock_acquired = threading.Event()
+        release_lock = threading.Event()
+
+        def _hold_exec_lock():
+            with _get_case_exec_lock("CASE-9992"):
+                lock_acquired.set()
+                release_lock.wait(timeout=2.0)
+
+        holder = threading.Thread(target=_hold_exec_lock, daemon=True)
+        holder.start()
+        try:
+            self.assertTrue(lock_acquired.wait(timeout=2.0))
+            self.assertFalse(legacy_case["is_analyzing"])
+            with patch("core.controller.ensure_case_findings", wraps=ensure_case_findings) as mock_ensure:
+                ok_busy, is_busy, _ = try_start_case_replay("CASE-9992")
+            self.assertFalse(ok_busy)
+            self.assertTrue(is_busy)
+            mock_ensure.assert_not_called()
+            self.assertNotIn("findings", legacy_case)
+        finally:
+            release_lock.set()
+            holder.join(timeout=2.0)
+
+    def test_worker_single_owner_cleanup_does_not_clobber_newer_run(self):
+        with patch("core.case_manager.save_persistent_state"):
+            r1 = ingest_alert_into_case(
+                {
+                    "source": "pfSense",
+                    "rule_id": "100101",
+                    "level": 7,
+                    "title": "pfSense Block",
+                    "src_ip": "192.168.63.154",
+                    "victim_ip": "192.168.214.10",
+                    "dest_port": 22,
+                },
+                now_ts=140.0,
+            )
+        case_obj = r1["case"]
+        cid = case_obj["id"]
+        orig_replay = replay_case_alerts
+        real_thread = threading.Thread
+        spawned = []
+
+        def wrapped_replay(case_id_arg, finding_id=None):
+            res = orig_replay(case_id_arg, finding_id=finding_id)
+            with _CASE_LOCK:
+                case_obj["is_analyzing"] = True
+                case_obj["analyzing_since_ts"] = 999999.0
+                with _CASE_EXEC_LOCKS_GUARD:
+                    _ACTIVE_CASE_REPLAYS.add(cid)
+            return res
+
+        def capture_thread(*args, **kwargs):
+            th = real_thread(*args, **kwargs)
+            spawned.append(th)
+            return th
+
+        try:
+            with patch("core.controller.tool_check_ip_reputation", return_value="Clean"), \
+                 patch("core.controller.call_ollama", return_value={"message": {"role": "assistant", "content": '{"verdict": "FALSE POSITIVE", "mitre": [], "threat_intelligence": "Clean", "reasoning": "Benign"}'}}), \
+                 patch("core.controller.replay_case_alerts", side_effect=wrapped_replay), \
+                 patch("core.controller.threading.Thread", side_effect=capture_thread), \
+                 patch("core.controller.save_persistent_state"), \
+                 patch("core.case_manager.save_persistent_state"):
+                ok, busy, _ = try_start_case_replay(cid)
+                self.assertTrue(ok)
+                self.assertFalse(busy)
+                self.assertEqual(len(spawned), 1)
+                spawned[0].join(timeout=3.0)
+
+            self.assertTrue(case_obj["is_analyzing"])
+            with _CASE_EXEC_LOCKS_GUARD:
+                self.assertIn(cid, _ACTIVE_CASE_REPLAYS)
+        finally:
+            with _CASE_LOCK:
+                case_obj["is_analyzing"] = False
+                case_obj.pop("analyzing_since_ts", None)
+                with _CASE_EXEC_LOCKS_GUARD:
+                    _ACTIVE_CASE_REPLAYS.discard(cid)
