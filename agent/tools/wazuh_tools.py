@@ -218,13 +218,19 @@ def execute_phase1_fast_containment(
             log_event("WARNING", path_res)
             ar_logs.append(path_res)
 
-    # Bước 1.3: Cô lập mạng tạm thời qua Wazuh Active Response
-    ok_iso, msg_iso = dispatch_wazuh_ar(clean_agent, "!isolate-endpoint", ["temp-isolate", victim_ip or clean_agent])
-    ar_logs.append(msg_iso)
+    existing = STATE.setdefault("endpoint_containment", {}).get(clean_agent, {})
+    was_locked = str(existing.get("isolation_status") or "").strip().upper() == "ISOLATED (LOCKED)"
+
+    # Bước 1.3: Cô lập mạng tạm thời qua Wazuh Active Response (bảo toàn khóa nếu đã ISOLATED (LOCKED))
+    if was_locked:
+        ok_iso = True
+        ar_logs.append(f"Agent {clean_agent} đã ở trạng thái ISOLATED (LOCKED) — bỏ qua temp-isolate.")
+    else:
+        ok_iso, msg_iso = dispatch_wazuh_ar(clean_agent, "!isolate-endpoint", ["temp-isolate", victim_ip or clean_agent])
+        ar_logs.append(msg_iso)
 
     now_ts = time.time()
     now_str = format_vn_time(now_ts)
-    existing = STATE.setdefault("endpoint_containment", {}).get(clean_agent, {})
     q_files = list(existing.get("quarantined_files", []))
     if quarantined_target and quarantined_target not in q_files:
         q_files.append(quarantined_target)
@@ -237,8 +243,8 @@ def execute_phase1_fast_containment(
         "agent_id": clean_agent,
         "agent_name": agent_name,
         "victim_ip": victim_ip,
-        "phase": "PHASE_1_CONTAINED",
-        "isolation_status": "TEMP_ISOLATED" if ok_iso else "FAILED",
+        "phase": (existing.get("phase") or "PHASE_2_LOCKED") if was_locked else "PHASE_1_CONTAINED",
+        "isolation_status": "ISOLATED (LOCKED)" if was_locked else ("TEMP_ISOLATED" if ok_iso else "FAILED"),
         "file_quarantined": file_quarantined or existing.get("file_quarantined", False),
         "quarantined_file": quarantined_target or existing.get("quarantined_file"),
         "quarantined_files": q_files,
@@ -253,25 +259,44 @@ def execute_phase1_fast_containment(
         "updated_at_ts": now_ts,
         "ar_logs": ar_logs,
     }
-    _merge_containment_case_metadata(containment_state, case_id, existing, replace_source_if_provided=True)
+    _merge_containment_case_metadata(
+        containment_state,
+        case_id,
+        existing,
+        replace_source_if_provided=not was_locked,
+    )
     STATE["endpoint_containment"][clean_agent] = containment_state
 
-    _upsert_endpoint_action_badge(
-        clean_agent,
-        f"Agent {clean_agent}: Cách ly file & Cô lập tạm thời ({victim_ip})",
-    )
+    if was_locked:
+        _upsert_endpoint_action_badge(
+            clean_agent,
+            f"Agent {clean_agent}: Khóa cô lập mạng & Cách ly {containment_state.get('quarantined_file') or 'file'}",
+        )
+    else:
+        _upsert_endpoint_action_badge(
+            clean_agent,
+            f"Agent {clean_agent}: Cách ly file & Cô lập tạm thời ({victim_ip})",
+        )
     save_persistent_state()
 
-    log_event(
-        "ACTION",
-        f"⚡ [PHASE 1 - FAST CONTAIN] Agent {clean_agent} ({victim_ip}): Đã cách ly file '{file_path or 'N/A'}', "
-        f"dừng tiến trình '{proc_target or 'N/A'}' & CÔ LẬP MẠNG TẠM THỜI qua Wazuh API (:55000).",
-    )
+    if was_locked:
+        log_event(
+            "ACTION",
+            f"🔒 [PHASE 1 - FAST CONTAIN (LOCKED)] Agent {clean_agent} ({victim_ip}): Đã cách ly file '{file_path or 'N/A'}', "
+            f"dừng tiến trình '{proc_target or 'N/A'}' & GIỮ NGUYÊN KHÓA CÔ LẬP MẠNG (ISOLATED (LOCKED)).",
+        )
+    else:
+        log_event(
+            "ACTION",
+            f"⚡ [PHASE 1 - FAST CONTAIN] Agent {clean_agent} ({victim_ip}): Đã cách ly file '{file_path or 'N/A'}', "
+            f"dừng tiến trình '{proc_target or 'N/A'}' & CÔ LẬP MẠNG TẠM THỜI qua Wazuh API (:55000).",
+        )
 
     return {
         "executed": True,
         "agent_id": clean_agent,
         "isolation_status": containment_state["isolation_status"],
+        "was_already_locked": was_locked,
         "file_quarantined": containment_state["file_quarantined"],
         "quarantined_file": containment_state["quarantined_file"],
         "killed_process": containment_state["killed_process"],

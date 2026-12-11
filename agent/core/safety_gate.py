@@ -558,6 +558,21 @@ def evaluate_llm_action_safety(
         if act in ("release_isolation", "keep_isolated"):
             ep_rec = (STATE.get("endpoint_containment") or {}).get(ag_res) or {}
             iso_status = str(ep_rec.get("isolation_status") or "").strip().upper()
+            if act == "release_isolation" and iso_status == "ISOLATED (LOCKED)":
+                reason = (
+                    f"Từ chối Wazuh AR [SAFETY GATE]: Agent {ag_res} đã bị khóa cô lập mức cao nhất "
+                    f"('ISOLATED (LOCKED)'), không được phép tự động mở cô lập mạng ('release_isolation')."
+                )
+                record_guardrail_event(
+                    rule_code="GRD_MONOTONIC_ISOLATION_LOCK",
+                    tool=fn_name,
+                    action=act,
+                    target=f"{ag_res}|{file_path}" if file_path else ag_res,
+                    reason=reason,
+                    caller="llm_auto",
+                    case_id=case_id,
+                )
+                return False, reason
             phase1_executed = bool(ctx.get("phase1_executed", False))
             if not phase1_executed and iso_status not in ISOLATED_STATES:
                 reason = (

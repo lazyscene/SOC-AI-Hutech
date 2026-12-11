@@ -18,6 +18,7 @@ from core.parsers import (
 )
 from core.network_utils import is_external_wan_ip
 from core.case_manager import (
+    _resolve_target_finding_id,
     ingest_alert_into_case,
     finalize_case_analysis,
     correlate_cross_domain_cases,
@@ -371,6 +372,7 @@ def run_agent_loop(alert_summary: dict):
         slm_reason = alert_summary.get("_followup_reason") or f"Replay kiểm toán {replay_case_id}"
         current_alert_id = alert_summary.get("alert_id")
         is_malicious_redrop = bool(alert_summary.get("is_malicious_redrop"))
+        target_finding_id = alert_summary.get("_target_finding_id") or alert_summary.get("finding_id")
     else:
         case_info = ingest_alert_into_case(alert_summary)
         case_obj = case_info["case"]
@@ -379,6 +381,7 @@ def run_agent_loop(alert_summary: dict):
         slm_reason = case_info["reason"]
         current_alert_id = case_info.get("alert_id")
         is_malicious_redrop = bool(case_info.get("is_malicious_redrop"))
+        target_finding_id = case_info.get("finding_id") or alert_summary.get("_target_finding_id")
 
     if not should_call_slm:
         log_event(
@@ -411,6 +414,7 @@ def run_agent_loop(alert_summary: dict):
                 reset_verdict_history=reset_verdict_history,
                 managed_by_replay=managed_by_replay,
                 is_malicious_redrop=is_malicious_redrop,
+                target_finding_id=target_finding_id,
             )
         finally:
             if managed_by_replay:
@@ -438,22 +442,90 @@ def run_agent_loop(alert_summary: dict):
         ).start()
 
 
-def _case_has_execution_evidence(case_obj: dict) -> bool:
-    """Kiểm tra Case đã có bằng chứng tiến trình/command thực thi từ các alert trước đó hay chưa."""
-    if not isinstance(case_obj, dict):
-        return False
-    if case_obj.get("seen_processes"):
-        return True
-    exec_markers = ("powershell", "sysmon", "encodedcommand", "reverse shell", "execve")
-    for item in case_obj.get("incident_alerts", []) or []:
+_EXEC_EVIDENCE_MARKERS = ("powershell", "sysmon", "encodedcommand", "reverse shell", "execve")
+
+
+def _alerts_have_execution_evidence(alerts: List[dict]) -> bool:
+    for item in alerts or []:
         if not isinstance(item, dict):
             continue
         if item.get("process_name") or item.get("process_id"):
             return True
         blob = f"{item.get('source', '')} {item.get('title', '')} {item.get('full_log', '')}".lower()
-        if any(m in blob for m in exec_markers):
+        if any(m in blob for m in _EXEC_EVIDENCE_MARKERS):
             return True
     return False
+
+
+def _finding_has_execution_evidence(finding: dict) -> bool:
+    if not isinstance(finding, dict):
+        return False
+    if finding.get("process_name") or finding.get("process_id"):
+        return True
+    return _alerts_have_execution_evidence(finding.get("alerts") or [])
+
+
+def _resolve_target_finding(
+    case_obj: dict,
+    *,
+    finding_id: Optional[str] = None,
+    alert_id: Optional[str] = None,
+    file_path: Optional[str] = None,
+    primary_hash: Optional[str] = None,
+    process_name: Optional[str] = None,
+    alert_title: Optional[str] = None,
+) -> Optional[dict]:
+    if not isinstance(case_obj, dict):
+        return None
+    findings = [f for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
+    if not findings:
+        return None
+    resolved_id = _resolve_target_finding_id(
+        case_obj,
+        finding_id=finding_id,
+        alert_id=alert_id,
+        file_path=file_path,
+        primary_hash=primary_hash,
+        process_name=process_name,
+        alert_title=alert_title,
+    )
+    if not resolved_id:
+        return None
+    return next((f for f in findings if f.get("id") == resolved_id), None)
+
+
+def _case_has_execution_evidence(
+    case_obj: dict,
+    target_finding: Optional[dict] = None,
+    *,
+    allow_sibling_ep_proc: bool = False,
+) -> bool:
+    """Kiểm tra Finding mục tiêu (và tùy chọn sibling EP_PROC đang OPEN) hoặc Case đã có bằng chứng thực thi hay chưa."""
+    if not isinstance(case_obj, dict):
+        return False
+    if target_finding is not None:
+        if _finding_has_execution_evidence(target_finding):
+            return True
+        if allow_sibling_ep_proc:
+            target_id = target_finding.get("id")
+            for fnd in case_obj.get("findings") or []:
+                if not isinstance(fnd, dict):
+                    continue
+                if target_id is not None and fnd.get("id") == target_id:
+                    continue
+                if fnd is target_finding:
+                    continue
+                if str(fnd.get("status") or "OPEN").strip().upper() != "OPEN":
+                    continue
+                if not str(fnd.get("finding_key") or "").startswith("EP_PROC:"):
+                    continue
+                if _finding_has_execution_evidence(fnd):
+                    return True
+        return False
+
+    if case_obj.get("seen_processes"):
+        return True
+    return _alerts_have_execution_evidence(case_obj.get("incident_alerts") or [])
 
 
 def _execute_case_analysis_step(
@@ -466,6 +538,7 @@ def _execute_case_analysis_step(
     reset_verdict_history: bool,
     managed_by_replay: bool,
     is_malicious_redrop: bool = False,
+    target_finding_id: Optional[str] = None,
 ):
     is_manual_replay = bool(replay_case_id) and not bool(alert_summary.get("_followup_slm"))
     pending_mitre_refresh = bool(case_obj.pop("pending_mitre_refresh", False))
@@ -481,17 +554,28 @@ def _execute_case_analysis_step(
     if not primary_hash and alert_summary.get("file_hashes"):
         primary_hash = alert_summary.get("file_hashes")[0]
 
+    target_finding = _resolve_target_finding(
+        case_obj,
+        finding_id=target_finding_id or alert_summary.get("_target_finding_id") or alert_summary.get("finding_id"),
+        alert_id=current_alert_id,
+        file_path=file_path,
+        primary_hash=primary_hash,
+        process_name=process_name,
+        alert_title=alert_summary.get("title"),
+    )
+
     is_fim = ("syscheck" in str(alert_summary.get("source", "")).lower() or
               bool(file_path) or
               str(alert_summary.get("rule_id")) in ["550", "554", "750"])
     is_empty_hash = is_empty_file_hash(primary_hash)
-    is_pure_static_fim = (
+    has_exec_initial = _case_has_execution_evidence(case_obj, target_finding, allow_sibling_ep_proc=False)
+    is_pure_static_fim_base = (
         is_fim
         and (alert_summary.get("event_type") in ["added", "modified"])
         and not (process_name or process_id)
-        and not _case_has_execution_evidence(case_obj)
         and not is_malicious_redrop
     )
+    is_pure_static_fim = is_pure_static_fim_base and not has_exec_initial
 
     ip_display = f"SRC: {src_ip}" if (src_ip and src_ip != "unknown") else f"Host: {victim_ip}"
     log_event("ALERT", f"[{case_obj['id']}] Nhận cảnh báo mới ({slm_reason}): {alert_summary.get('title')} ({ip_display})")
@@ -751,11 +835,16 @@ def _execute_case_analysis_step(
                     f"vì đang ở chế độ Replay kiểm toán chỉ đọc."
                 )
             else:
+                has_exec_llm = _case_has_execution_evidence(
+                    case_obj,
+                    target_finding,
+                    allow_sibling_ep_proc=is_malicious_ti,
+                )
                 safety_ctx = {
                     "case_id": case_obj["id"],
                     "is_fim": is_fim,
                     "is_empty_hash": is_empty_hash,
-                    "is_pure_static_fim": is_pure_static_fim,
+                    "is_pure_static_fim": is_pure_static_fim_base and not has_exec_llm,
                     "src_ip": src_ip,
                     "agent_ip": agent_ip,
                     "victim_ip": victim_ip,
@@ -975,13 +1064,19 @@ def _execute_case_analysis_step(
                 )
 
         if phase1_info and not phase2_action_taken:
+            has_exec_final = _case_has_execution_evidence(
+                case_obj,
+                target_finding,
+                allow_sibling_ep_proc=(is_malicious_ti or verdict == "TRUE POSITIVE"),
+            )
+            is_pure_static_fim_final = is_pure_static_fim_base and not has_exec_final
             text_corpus = (
                 str(alert_summary.get("source", "")) + " " +
                 str(alert_summary.get("title", "")) + " " +
                 str(alert_summary.get("full_log", "")) + " " +
                 " ".join(mitre_tags or [])
             ).lower()
-            has_process_evidence = bool(process_name or process_id) or any(
+            has_process_evidence = bool(process_name or process_id) or has_exec_final or any(
                 k in text_corpus
                 for k in ["sysmon", "execve", "command_line", "powershell", "reverse shell", "worm", "ransomware", "lateral movement"]
             )
@@ -989,7 +1084,13 @@ def _execute_case_analysis_step(
                 tid in " ".join(mitre_tags or []).upper()
                 for tid in ["T1021", "T1570", "T1059", "T1071", "T1053"]
             )
-            is_executed_and_spreading = (has_process_evidence or has_spreading_mitre or is_malicious_redrop) and not is_pure_static_fim
+            is_executed_and_spreading = (has_process_evidence or has_spreading_mitre or is_malicious_redrop) and not is_pure_static_fim_final
+            host_locked = (
+                str(((STATE.get("endpoint_containment") or {}).get(agent_id) or {}).get("isolation_status") or "")
+                .strip()
+                .upper()
+                == "ISOLATED (LOCKED)"
+            )
 
             if is_executed_and_spreading:
                 keep_reason = (
@@ -1004,6 +1105,12 @@ def _execute_case_analysis_step(
                     reason=keep_reason,
                     case_id=case_obj["id"],
                     caller="system",
+                )
+                phase2_action_taken = "keep_isolated"
+            elif host_locked:
+                log_event(
+                    "ACTION",
+                    f"🔒 [PHASE 2 - MONOTONIC LOCK] Agent {agent_id} đã ở trạng thái ISOLATED (LOCKED) — giữ nguyên khóa cô lập mạng, bỏ qua release_isolation.",
                 )
                 phase2_action_taken = "keep_isolated"
             else:
@@ -1063,6 +1170,8 @@ def _execute_case_analysis_step(
         primary_hash=primary_hash,
         process_name=process_name,
         alert_title=alert_summary.get("title"),
+        finding_id=target_finding_id,
+        reset_case_replay=bool(reset_verdict_history and not alert_summary.get("_target_finding_id")),
     )
     if managed_by_replay:
         case_obj["is_analyzing"] = True
