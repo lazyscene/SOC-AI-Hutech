@@ -701,9 +701,10 @@ def ingest_alert_into_findings(
     fnd["features"] = feat_fn(_finding_feature_view(case, fnd), src_ip=_scoped_src_ip(case, fnd), now_ts=ts)
     case["features"] = feat_fn(case, src_ip=case.get("src_ip") if domain == "NETWORK" else None, now_ts=ts)
 
-    # Decision 4A empty-file rule: 0-byte FIM alert without execution or novelty isolates without SLM/queue
+    # Decision 4A empty-file rule: 0-byte FIM alert on an existing Case without execution or novelty isolates without SLM/queue
     is_empty_fim_suppressed = (
-        domain == "ENDPOINT"
+        not is_new_case
+        and domain == "ENDPOINT"
         and key_kind == "EP_FILE"
         and is_empty_hash
         and not proc_base

@@ -22,6 +22,7 @@ from core.finding_engine import (
 )
 
 EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+EMPTY_MD5 = "d41d8cd98f00b204e9800998ecf8427e"
 
 
 class TestFindingEngine(unittest.TestCase):
@@ -193,21 +194,35 @@ class TestFindingEngine(unittest.TestCase):
             "slm_calls": 0,
             "incident_alerts": [],
         }
-        res_empty = ingest_alert_into_findings(
+        # 1. Brand-new Case opened by a 0-byte FIM alert still runs initial Run #1
+        res_open = ingest_alert_into_findings(
             case,
             {"alert_id": "A1", "rule_id": "554", "level": 5, "file_path": "/tmp/empty.txt", "primary_hash": EMPTY_SHA256},
             100.0,
             is_new_case=True,
         )
-        self.assertFalse(res_empty["should_call_slm"])
-        self.assertFalse(res_empty["queued"])
+        self.assertTrue(res_open["should_call_slm"])
+        self.assertFalse(res_open["queued"])
         self.assertEqual(len(case["findings"]), 1)
         self.assertEqual(case["findings"][0]["finding_key"], "EP_FILE:/tmp/empty.txt")
+        record_finding_analysis(case, res_open["finding_id"], {"verdict": "UNKNOWN", "summary_text": "0-byte open"}, now_ts=101.0)
 
-        # Subsequent execution on the same file unlocks SLM
+        # 2. Subsequent 0-byte FIM drop on an existing Case isolates Finding with should_call_slm=False and queued=False
+        res_empty_b = ingest_alert_into_findings(
+            case,
+            {"alert_id": "A2", "rule_id": "554", "level": 5, "file_path": "/tmp/empty_b.txt", "primary_hash": EMPTY_MD5},
+            102.0,
+            is_new_case=False,
+        )
+        self.assertFalse(res_empty_b["should_call_slm"])
+        self.assertFalse(res_empty_b["queued"])
+        self.assertEqual(len(case["findings"]), 2)
+        self.assertEqual(case["findings"][1]["finding_key"], "EP_FILE:/tmp/empty_b.txt")
+
+        # Subsequent execution on /tmp/empty_b.txt unlocks SLM
         res_exec = ingest_alert_into_findings(
             case,
-            {"alert_id": "A2", "rule_id": "92203", "level": 9, "file_path": "/tmp/empty.txt", "process_name": "bash"},
+            {"alert_id": "A3", "rule_id": "92203", "level": 9, "file_path": "/tmp/empty_b.txt", "process_name": "bash"},
             105.0,
         )
         self.assertTrue(res_exec["should_call_slm"])
