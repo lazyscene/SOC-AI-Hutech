@@ -24,6 +24,14 @@ from core.case_manager import (
     correlate_cross_domain_cases,
     get_case_by_id,
 )
+from core.finding_engine import (
+    _finding_feature_view,
+    _scoped_src_ip,
+    dequeue_next_pending_finding,
+    ensure_case_findings,
+    get_pending_finding_queue_max,
+    select_findings_for_replay,
+)
 from tools.base import TOOLS_SCHEMA, TOOLS_MAP
 from tools.threat_intel_tools import tool_check_file_hash, tool_check_ip_reputation
 from tools.firewall_tools import tool_block_firewall_ip
@@ -174,14 +182,23 @@ def _maybe_coalesce_initial_filterlog_syn(
         case_obj.pop("is_coalescing", None)
 
 
-def _is_pure_blocked_l3_l4_network_evidence(alert_summary: Optional[dict], case_obj: Optional[dict]) -> bool:
+def _is_pure_blocked_l3_l4_network_evidence(
+    alert_summary: Optional[dict],
+    case_obj: Optional[dict],
+    finding_obj: Optional[dict] = None,
+) -> bool:
     alerts: List[dict] = []
     if isinstance(alert_summary, dict):
         alerts.append(alert_summary)
-    if isinstance(case_obj, dict):
-        for item in (case_obj.get("incident_alerts") or []):
-            if isinstance(item, dict):
-                alerts.append(item)
+    if isinstance(finding_obj, dict) and isinstance(finding_obj.get("alerts"), list):
+        source_alerts = finding_obj.get("alerts") or []
+    elif isinstance(case_obj, dict):
+        source_alerts = case_obj.get("incident_alerts") or []
+    else:
+        source_alerts = []
+    for item in source_alerts:
+        if isinstance(item, dict):
+            alerts.append(item)
     if not alerts:
         return False
 
@@ -206,6 +223,7 @@ def _check_mitre_feature_consistency(
     features: Optional[dict],
     alert_summary: Optional[dict],
     case_obj: Optional[dict],
+    finding_obj: Optional[dict] = None,
 ) -> Optional[str]:
     """
     Đối chiếu logic giữa nhãn MITRE do AI chọn và thống kê đặc trưng thực tế.
@@ -213,7 +231,12 @@ def _check_mitre_feature_consistency(
     """
     if not isinstance(features, dict):
         return None
-    domain = str(features.get("domain") or (case_obj.get("domain") if isinstance(case_obj, dict) else "") or "").upper()
+    domain = str(
+        features.get("domain")
+        or (finding_obj.get("domain") if isinstance(finding_obj, dict) else "")
+        or (case_obj.get("domain") if isinstance(case_obj, dict) else "")
+        or ""
+    ).upper()
     if domain != "NETWORK":
         return None
 
@@ -221,7 +244,7 @@ def _check_mitre_feature_consistency(
     port_count = int(features.get("unique_dest_ports_count", 0) or 0)
     if port_count < min_ports:
         return None
-    if not _is_pure_blocked_l3_l4_network_evidence(alert_summary, case_obj):
+    if not _is_pure_blocked_l3_l4_network_evidence(alert_summary, case_obj, finding_obj=finding_obj):
         return None
 
     tag_ids: List[str] = []
@@ -304,17 +327,29 @@ def is_case_busy(case_id: str) -> bool:
         return bool(case_obj and case_obj.get("is_analyzing"))
 
 
-def try_start_case_replay(case_id: str) -> Tuple[bool, bool, str]:
+def try_start_case_replay(case_id: str, finding_id: Optional[str] = None) -> Tuple[bool, bool, str]:
     """
     Kiểm tra đồng thời và khởi chạy Replay kiểm toán ở background thread một cách nguyên tử.
     Trả về (success, busy, message).
     """
     clean_id = str(case_id or "").strip()
+    clean_finding_id = str(finding_id or "").strip() or None
     case_obj = get_case_by_id(clean_id)
     if not case_obj:
         return False, False, f"Không tìm thấy Case {case_id}."
-    alerts = case_obj.get("incident_alerts") or []
-    if not alerts:
+
+    ensure_case_findings(case_obj, live_features_fn=compute_case_features, format_ts_fn=format_vn_time)
+    if clean_finding_id is not None:
+        findings = [f for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
+        if not any(f.get("id") == clean_finding_id for f in findings):
+            return False, False, f"Không tìm thấy Finding {clean_finding_id} trong Case {clean_id}."
+
+    selected = select_findings_for_replay(case_obj, finding_id=clean_finding_id)
+    runnable = [
+        item for item in selected
+        if isinstance(item, dict) and isinstance(item.get("alert_snapshot") or item.get("alert"), dict)
+    ]
+    if not runnable:
         return False, False, f"Case {clean_id} chưa có alert gốc để replay."
 
     with _CASE_EXEC_LOCKS_GUARD:
@@ -330,7 +365,7 @@ def try_start_case_replay(case_id: str) -> Tuple[bool, bool, str]:
 
     def _worker():
         try:
-            replay_case_alerts(clean_id)
+            replay_case_alerts(clean_id, finding_id=clean_finding_id)
         finally:
             with _CASE_EXEC_LOCKS_GUARD:
                 _ACTIVE_CASE_REPLAYS.discard(clean_id)
@@ -338,15 +373,20 @@ def try_start_case_replay(case_id: str) -> Tuple[bool, bool, str]:
             case_obj.pop("analyzing_since_ts", None)
 
     threading.Thread(target=_worker, daemon=True).start()
+    scope_desc = f"Finding {clean_finding_id}" if clean_finding_id else f"{len(runnable)} Finding"
     return (
         True,
         False,
-        f"Đã kích hoạt Replay kiểm toán (chỉ đọc) cho {clean_id} từ {len(alerts)} alerts gốc.",
+        f"Đã kích hoạt Replay kiểm toán (chỉ đọc) cho {clean_id} ({scope_desc}).",
     )
 
 def run_agent_loop(alert_summary: dict):
     replay_case_id = alert_summary.get("_replay_case_id")
+    is_followup_slm = bool(alert_summary.get("_followup_slm"))
+    is_manual_replay = bool(replay_case_id) and not is_followup_slm
     reset_verdict_history = bool(alert_summary.get("_reset_verdict_history"))
+    reset_case_replay = bool(alert_summary.get("_reset_case_replay"))
+    followup_depth = int(alert_summary.get("_followup_depth", 0) or 0)
     if not replay_case_id:
         STATE["stats"]["total_alerts"] += 1
 
@@ -398,6 +438,8 @@ def run_agent_loop(alert_summary: dict):
     with _get_case_exec_lock(case_obj["id"]):
         case_obj["is_analyzing"] = True
         case_obj["analyzing_since_ts"] = time.time()
+        if target_finding_id:
+            case_obj["active_finding_id"] = target_finding_id
         try:
             _maybe_coalesce_initial_filterlog_syn(
                 case_obj=case_obj,
@@ -415,6 +457,7 @@ def run_agent_loop(alert_summary: dict):
                 managed_by_replay=managed_by_replay,
                 is_malicious_redrop=is_malicious_redrop,
                 target_finding_id=target_finding_id,
+                reset_case_replay=reset_case_replay,
             )
         finally:
             if managed_by_replay:
@@ -422,17 +465,40 @@ def run_agent_loop(alert_summary: dict):
             else:
                 case_obj["is_analyzing"] = False
                 case_obj.pop("analyzing_since_ts", None)
-            pending_reason = case_obj.pop("pending_slm_reason", None)
-            if not replay_case_id and not alert_summary.get("_followup_slm"):
-                needs_catchup = bool(pending_reason) or (int(case_obj.get("slm_calls", 0) or 0) == 0)
-                incident_alerts = case_obj.get("incident_alerts") or []
-                if needs_catchup and incident_alerts and case_obj.get("status", "OPEN") == "OPEN":
-                    followup_alert = dict(incident_alerts[-1])
-                    followup_alert["_replay_case_id"] = case_obj["id"]
-                    followup_alert["_followup_slm"] = True
-                    followup_alert["_followup_reason"] = (
-                        pending_reason or f"SLM tự động phân tích bù {case_obj['id']} (slm_calls=0)"
-                    )
+                if target_finding_id and case_obj.get("active_finding_id") == target_finding_id:
+                    case_obj.pop("active_finding_id", None)
+            if not is_manual_replay:
+                legacy_pending_reason = case_obj.pop("pending_slm_reason", None)
+                max_followups = max(1, get_pending_finding_queue_max())
+                if followup_depth < max_followups and case_obj.get("status", "OPEN") == "OPEN":
+                    next_item = dequeue_next_pending_finding(case_obj)
+                    if next_item is not None:
+                        snap = next_item.get("alert_snapshot")
+                        if not isinstance(snap, dict):
+                            incident_alerts = case_obj.get("incident_alerts") or []
+                            snap = dict(incident_alerts[-1]) if incident_alerts else None
+                        if isinstance(snap, dict):
+                            followup_alert = dict(snap)
+                            followup_alert["_replay_case_id"] = case_obj["id"]
+                            followup_alert["_target_finding_id"] = next_item.get("finding_id")
+                            followup_alert["_followup_slm"] = True
+                            followup_alert["_followup_reason"] = (
+                                next_item.get("reason")
+                                or f"Phân tích Finding tiếp theo ({next_item.get('finding_id')})"
+                            )
+                            followup_alert["_pending_mitre_refresh"] = bool(next_item.get("pending_mitre_refresh"))
+                            followup_alert["_followup_depth"] = followup_depth + 1
+                    elif not is_followup_slm:
+                        needs_catchup = bool(legacy_pending_reason) or (int(case_obj.get("slm_calls", 0) or 0) == 0)
+                        incident_alerts = case_obj.get("incident_alerts") or []
+                        if needs_catchup and incident_alerts:
+                            followup_alert = dict(incident_alerts[-1])
+                            followup_alert["_replay_case_id"] = case_obj["id"]
+                            followup_alert["_followup_slm"] = True
+                            followup_alert["_followup_reason"] = (
+                                legacy_pending_reason or f"SLM tự động phân tích bù {case_obj['id']} (slm_calls=0)"
+                            )
+                            followup_alert["_followup_depth"] = followup_depth + 1
 
     if followup_alert is not None:
         threading.Thread(
@@ -539,9 +605,10 @@ def _execute_case_analysis_step(
     managed_by_replay: bool,
     is_malicious_redrop: bool = False,
     target_finding_id: Optional[str] = None,
+    reset_case_replay: bool = False,
 ):
     is_manual_replay = bool(replay_case_id) and not bool(alert_summary.get("_followup_slm"))
-    pending_mitre_refresh = bool(case_obj.pop("pending_mitre_refresh", False))
+    case_pending_mitre = bool(case_obj.pop("pending_mitre_refresh", False))
     src_ip = alert_summary.get("src_ip", "unknown")
     agent_id = str(alert_summary.get("agent_id") or "000")
     agent_name = str(alert_summary.get("agent") or "endpoint")
@@ -562,6 +629,13 @@ def _execute_case_analysis_step(
         primary_hash=primary_hash,
         process_name=process_name,
         alert_title=alert_summary.get("title"),
+    )
+    if isinstance(target_finding, dict) and target_finding.get("id"):
+        case_obj["active_finding_id"] = target_finding["id"]
+    pending_mitre_refresh = bool(
+        alert_summary.get("_pending_mitre_refresh")
+        or (target_finding.get("pending_mitre_refresh") if isinstance(target_finding, dict) else False)
+        or (case_pending_mitre and (target_finding is None or len(case_obj.get("findings") or []) <= 1))
     )
 
     is_fim = ("syscheck" in str(alert_summary.get("source", "")).lower() or
@@ -675,6 +749,10 @@ def _execute_case_analysis_step(
     prompt_payload.pop("_followup_reason", None)
     prompt_payload.pop("_reset_verdict_history", None)
     prompt_payload.pop("_managed_by_replay", None)
+    prompt_payload.pop("_target_finding_id", None)
+    prompt_payload.pop("_reset_case_replay", None)
+    prompt_payload.pop("_followup_depth", None)
+    prompt_payload.pop("_pending_mitre_refresh", None)
     if not is_fim and src_ip not in ["unknown", None, ""]:
         prompt_payload.pop("file_path", None)
         prompt_payload.pop("event_type", None)
@@ -695,12 +773,25 @@ def _execute_case_analysis_step(
     if memory_ctx:
         user_prompt += f"\n{memory_ctx}"
 
-    case_features = compute_case_features(
-        case_obj,
-        src_ip=src_ip if not is_endpoint_event else None,
-    )
-    case_obj["features"] = case_features
-    features_ctx = format_features_for_prompt(case_features)
+    if isinstance(target_finding, dict):
+        finding_view = _finding_feature_view(case_obj, target_finding)
+        scoped_src = _scoped_src_ip(case_obj, target_finding)
+        if not scoped_src and not is_endpoint_event and str(alert_summary.get("rule_id") or "").strip() == "100101":
+            clean_src = str(src_ip or "").strip()
+            if clean_src and clean_src.lower() not in ("unknown", "none", "n/a", ""):
+                scoped_src = clean_src
+        finding_features = compute_case_features(
+            finding_view,
+            src_ip=scoped_src if not is_endpoint_event else None,
+        )
+        target_finding["features"] = finding_features
+    else:
+        finding_features = compute_case_features(
+            case_obj,
+            src_ip=src_ip if (not is_endpoint_event and str(alert_summary.get("rule_id") or "").strip() == "100101") else None,
+        )
+        case_obj["features"] = finding_features
+    features_ctx = format_features_for_prompt(finding_features)
     if features_ctx:
         user_prompt += f"\n[Thong ke dac trung ky thuat (Facts Only)]:\n{features_ctx}"
 
@@ -767,13 +858,7 @@ def _execute_case_analysis_step(
     ]
 
     final_text = ""
-    has_blocked_ip = (
-        not is_fim and
-        bool(src_ip) and
-        src_ip != "unknown" and
-        src_ip not in [agent_ip, victim_ip] and
-        src_ip in STATE.get("stats", {}).get("blocked_ips", [])
-    )
+    has_blocked_ip = False
     phase2_action_taken = None
 
     for step in range(5):
@@ -922,9 +1007,10 @@ def _execute_case_analysis_step(
     max_crosscheck_retries = _get_max_crosscheck_retries()
     crosscheck_warning = _check_mitre_feature_consistency(
         mitre_tags,
-        case_features,
+        finding_features,
         alert_summary,
         case_obj,
+        finding_obj=target_finding,
     )
     crosscheck_reasked = False
     retry_idx = 0
@@ -974,9 +1060,10 @@ def _execute_case_analysis_step(
             break
         crosscheck_warning = _check_mitre_feature_consistency(
             mitre_tags,
-            case_features,
+            finding_features,
             alert_summary,
             case_obj,
+            finding_obj=target_finding,
         )
 
     if crosscheck_warning:
@@ -1154,6 +1241,13 @@ def _execute_case_analysis_step(
 
     replace_mitre = pending_mitre_refresh or (crosscheck_reasked and not crosscheck_warning)
 
+    effective_finding_id = target_finding["id"] if isinstance(target_finding, dict) else target_finding_id
+    effective_finding_key = (
+        target_finding.get("finding_key")
+        if isinstance(target_finding, dict)
+        else alert_summary.get("finding_key")
+    )
+
     # Cập nhật Case Management & Liên kết đa miền
     finalize_case_analysis(
         case_obj["id"],
@@ -1171,8 +1265,8 @@ def _execute_case_analysis_step(
         primary_hash=primary_hash,
         process_name=process_name,
         alert_title=alert_summary.get("title"),
-        finding_id=target_finding_id,
-        reset_case_replay=bool(reset_verdict_history and not alert_summary.get("_target_finding_id")),
+        finding_id=effective_finding_id,
+        reset_case_replay=bool(reset_case_replay or (reset_verdict_history and not alert_summary.get("_target_finding_id"))),
     )
     if managed_by_replay:
         case_obj["is_analyzing"] = True
@@ -1180,6 +1274,8 @@ def _execute_case_analysis_step(
     log_event("VERDICT", f"[{case_obj['id']}][{verdict}] {formatted_summary[:120]}...")
     STATE["decisions"].appendleft({
         "case_id": case_obj["id"],
+        "finding_id": effective_finding_id,
+        "finding_key": effective_finding_key,
         "time": format_vn_time(),
         "source": alert_summary.get("source", "pfSense / Wazuh SIEM"),
         "title": alert_summary.get("title", "Cảnh báo an ninh"),
@@ -1198,36 +1294,47 @@ def _execute_case_analysis_step(
     save_persistent_state()
 
 
-def replay_case_alerts(case_id: str) -> int:
-    """Replay kiểm toán (chỉ đọc) Case bằng cách phân tích lại các cảnh báo đại diện tuần tự dưới khóa per-case."""
+def replay_case_alerts(case_id: str, finding_id: Optional[str] = None) -> int:
+    """Replay kiểm toán (chỉ đọc) Case hoặc 1 Finding bằng cách phân tích lại các cảnh báo đại diện tuần tự dưới khóa per-case."""
     clean_id = str(case_id or "").strip()
+    clean_finding_id = str(finding_id or "").strip() or None
     case_obj = get_case_by_id(clean_id)
     if not case_obj:
         return 0
 
     with _get_case_exec_lock(clean_id):
-        raw_alerts = list(case_obj.get("incident_alerts", []))
-        if not raw_alerts:
+        ensure_case_findings(case_obj, live_features_fn=compute_case_features, format_ts_fn=format_vn_time)
+        if clean_finding_id is not None:
+            findings = [f for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
+            if not any(f.get("id") == clean_finding_id for f in findings):
+                return 0
+
+        selected = select_findings_for_replay(case_obj, finding_id=clean_finding_id)
+        runnable = [
+            item for item in selected
+            if isinstance(item, dict) and isinstance(item.get("alert_snapshot") or item.get("alert"), dict)
+        ]
+        if not runnable:
             return 0
 
         case_obj["is_analyzing"] = True
         case_obj["analyzing_since_ts"] = time.time()
         try:
-            # Chọn các alert đại diện theo (rule_id, primary_hash, title), tối đa 3 lượt gần nhất
-            representatives = {}
-            for item in raw_alerts:
-                key = (str(item.get("rule_id", "")), str(item.get("primary_hash", "")), str(item.get("title", "")))
-                representatives[key] = item
-
-            selected = list(representatives.values())[-3:]
-            log_event("CASE", f"🔄 Bắt đầu Replay kiểm toán {clean_id} ({len(selected)} cảnh báo đại diện từ {len(raw_alerts)} alerts gốc)...")
-            for idx, alert in enumerate(selected):
+            raw_count = len(case_obj.get("incident_alerts") or [])
+            log_event(
+                "CASE",
+                f"🔄 Bắt đầu Replay kiểm toán {clean_id} ({len(runnable)} Finding đại diện từ {raw_count} alerts gốc)...",
+            )
+            for idx, item in enumerate(runnable):
+                alert = item.get("alert_snapshot") or item.get("alert")
                 payload = dict(alert)
                 payload["_replay_case_id"] = clean_id
-                payload["_reset_verdict_history"] = (idx == 0)
+                payload["_target_finding_id"] = item["finding_id"]
+                payload["_reset_verdict_history"] = True
+                payload["_reset_case_replay"] = (clean_finding_id is None and idx == 0)
                 payload["_managed_by_replay"] = True
                 run_agent_loop(payload)
-            return len(selected)
+            return len(runnable)
         finally:
             case_obj["is_analyzing"] = False
             case_obj.pop("analyzing_since_ts", None)

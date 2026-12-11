@@ -274,8 +274,7 @@ class TestReplayConcurrencyAndAuditMode(unittest.TestCase):
             t_live.join(timeout=3.0)
             t_replay.join(timeout=3.0)
 
-        self.assertGreaterEqual(len(execution_order), 4)
-        self.assertEqual(execution_order[:3], ["live_enter", "live_exit", "replay_enter"])
+        self.assertEqual(execution_order, ["live_enter", "live_exit", "replay_enter"])
         self.assertEqual(case_obj["verdict"], "TRUE POSITIVE")
         self.assertIn("WannaCry", case_obj["summary"])
         self.assertFalse(case_obj["is_analyzing"])

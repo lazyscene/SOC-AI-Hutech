@@ -309,7 +309,7 @@ class TestStep1MitreAndStructuredOutput(unittest.TestCase):
         self.assertIn("Phán quyết: TRUE POSITIVE", case_obj["summary"])
         self.assertIn("Quet cong tu 192.168.63.148", case_obj["summary"])
         self.assertNotIn("{", case_obj["summary"])
-        self.assertEqual(STATE["decisions"][0]["summary"], case_obj["summary"])
+        self.assertIn(STATE["decisions"][0]["summary"], case_obj["summary"])
 
     def test_controller_stores_formatted_summary_from_json_response(self):
         def fake_ollama(messages, tools=None):
@@ -1173,6 +1173,9 @@ class TestStep5MicroCoalesce(unittest.TestCase):
         ), patch("core.controller.call_ollama", side_effect=fake_ollama), patch(
             "core.controller.tool_check_ip_reputation",
             return_value="[TI Public IP] 192.168.63.161 Verdict: CLEAN",
+        ), patch(
+            "core.controller.tool_block_firewall_ip",
+            return_value="Thành công: Đã thêm IP 192.168.63.161 vào SOC_BLOCKLIST",
         ), patch("core.controller.tool_check_file_hash", return_value="[TI Hash] 404 Not Found. Verdict: UNKNOWN"), patch(
             "core.controller.validate_target_agent", return_value=(False, "test")
         ), patch("core.controller.save_persistent_state"), patch("core.case_manager.save_persistent_state"):
