@@ -1125,9 +1125,6 @@ def _execute_case_analysis_step(
 
     if crosscheck_warning:
         log_event("WARNING", f"[{case_obj['id']}] {crosscheck_warning}")
-        case_obj["feature_crosscheck_warning"] = crosscheck_warning
-    else:
-        case_obj.pop("feature_crosscheck_warning", None)
 
     # Cơ chế đảm bảo thực thi chặn tự động (Deterministic SOAR Enforcement) khi phát hiện tấn công mạng từ WAN Attacker
     if (not is_manual_replay and not is_fim and not has_blocked_ip and
@@ -1326,12 +1323,10 @@ def _execute_case_analysis_step(
             finding_id=effective_finding_id,
             reset_case_replay=bool(reset_case_replay or (reset_verdict_history and not alert_summary.get("_target_finding_id"))),
         )
-        if managed_by_replay or (
-            not is_manual_replay
-            and (case_obj.get("pending_finding_queue") or case_obj.get("pending_slm_reason"))
-        ):
-            case_obj["is_analyzing"] = True
-            case_obj["analyzing_since_ts"] = time.time()
+        # Giữ is_analyzing=True trong suốt phần còn lại của _execute_case_analysis_step (bao gồm save_persistent_state)
+        # cho tới khi finally trong run_agent_loop / replay_case_alerts dọn dẹp.
+        case_obj["is_analyzing"] = True
+        case_obj["analyzing_since_ts"] = time.time()
 
     log_event("VERDICT", f"[{case_obj['id']}][{verdict}] {formatted_summary[:120]}...")
     STATE["decisions"].appendleft({

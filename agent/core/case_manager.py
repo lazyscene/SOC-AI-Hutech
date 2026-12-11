@@ -608,23 +608,44 @@ def _is_malicious_redrop_event(
     if ev_type != "added" and rule_id != "554":
         return False
 
-    ep_rec = (STATE.get("endpoint_containment") or {}).get(agent_id) or {}
-    q_files = [str(p or "").strip().lower() for p in (ep_rec.get("quarantined_files") or [])]
-    was_quarantined_path = bool(file_path_norm and file_path_norm in q_files)
+    clean_agent = str(agent_id or "").strip()
+    norm_fp = _normalize_match_path(file_path_norm)
+    norm_hash = str(primary_hash or "").strip().lower()
 
-    seen_hashes = active_case.get("seen_hashes", [])
-    hash_known = bool(primary_hash and primary_hash in seen_hashes)
-    case_is_tp = str(active_case.get("verdict", "")).upper() == "TRUE POSITIVE"
+    ep_rec = (STATE.get("endpoint_containment") or {}).get(clean_agent) or {}
+    q_files = [_normalize_match_path(p) for p in (ep_rec.get("quarantined_files") or [])]
+    was_quarantined_path = bool(norm_fp and norm_fp in q_files)
+
+    seen_hashes = {str(h or "").strip().lower() for h in (active_case.get("seen_hashes") or []) if h}
+    hash_known = bool(norm_hash and norm_hash in seen_hashes)
+
+    def _matches_item(item: Dict[str, Any]) -> bool:
+        if norm_fp and _normalize_match_path(item.get("file_path")) == norm_fp:
+            return True
+        if norm_hash and str(item.get("primary_hash") or "").strip().lower() == norm_hash:
+            return True
+        return False
+
+    findings = [f for f in (active_case.get("findings") or []) if isinstance(f, dict)]
+    if findings:
+        finding_confirmed_tp = any(
+            str(f.get("verdict", "")).upper() == "TRUE POSITIVE"
+            and (
+                _matches_item(f)
+                or any(isinstance(a, dict) and _matches_item(a) for a in (f.get("alerts") or []))
+            )
+            for f in findings
+        )
+    else:
+        finding_confirmed_tp = str(active_case.get("verdict", "")).upper() == "TRUE POSITIVE"
+
     hist_tp = any(
         isinstance(h, dict)
         and str(h.get("verdict", "")).upper() == "TRUE POSITIVE"
-        and (
-            (primary_hash and str(h.get("primary_hash", "")).lower() == primary_hash)
-            or (file_path_norm and str(h.get("file_path", "")).strip().lower() == file_path_norm)
-        )
+        and _matches_item(h)
         for h in (active_case.get("analysis_history") or [])
     )
-    was_confirmed_malicious = hash_known and (case_is_tp or hist_tp)
+    was_confirmed_malicious = hash_known and (finding_confirmed_tp or hist_tp)
     return was_quarantined_path or was_confirmed_malicious
 
 
@@ -797,7 +818,6 @@ def ingest_alert_into_case(alert_summary: Dict[str, Any], now_ts: Optional[float
             domain == "NETWORK"
             and sig_norm
             and sig_norm not in seen_signatures
-            and str(active_case.get("verdict", "")).upper() != "TRUE POSITIVE"
         )
         is_malicious_redrop = _is_malicious_redrop_event(
             active_case=active_case,

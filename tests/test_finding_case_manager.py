@@ -50,12 +50,143 @@ class TestFindingCaseManagerAdapter(unittest.TestCase):
             finalize_case_analysis(cid, verdict="TRUE POSITIVE", mitre_tags=["T1046 - Network Service Discovery"], summary_text="Port scan", alert_id=r1["alert_id"], finding_id=r1["finding_id"])
             r2 = ingest_alert_into_case({"source": "pfSense / Suricata Syslog", "rule_id": "100200", "level": 12, "title": "Suricata NIDS: ET EXPLOIT SQLi", "src_ip": "192.168.63.148", "victim_ip": "192.168.214.10", "mitre": ["T1190"]}, now_ts=210.0)
             self.assertTrue(r2["should_call_slm"])
+            self.assertIn("Chữ ký IDS mới", r2["reason"])
             self.assertNotEqual(r2["finding_id"], r1["finding_id"])
             ok, view, _, _ = update_alert_metadata(r2["alert_id"], note="Confirmed SQLi", triage_status="CONFIRMED_TP")
             self.assertTrue(ok)
             self.assertEqual(view["finding_id"], r2["finding_id"])
             _, found_alert = get_alert_by_id(r2["alert_id"])
             self.assertEqual(found_alert["note"], "Confirmed SQLi")
+
+    def test_redrop_is_scoped_to_matching_tp_finding_in_mixed_verdict_case(self):
+        h_evil = "1" * 64
+        h_clean = "2" * 64
+        with patch("core.case_manager.save_persistent_state"):
+            r_evil = ingest_alert_into_case(
+                {
+                    "source": "Wazuh FIM (syscheck)",
+                    "rule_id": "554",
+                    "level": 10,
+                    "title": "File added.",
+                    "event_type": "added",
+                    "agent_id": "002",
+                    "agent": "victim-linux",
+                    "victim_ip": "192.168.214.10",
+                    "file_path": "/tmp/evil.bin",
+                    "primary_hash": h_evil,
+                },
+                now_ts=300.0,
+            )
+            cid = r_evil["case"]["id"]
+            finalize_case_analysis(
+                cid,
+                verdict="TRUE POSITIVE",
+                summary_text="- Phan quyet: TRUE POSITIVE",
+                alert_id=r_evil["alert_id"],
+                finding_id=r_evil["finding_id"],
+                file_path="/tmp/evil.bin",
+                primary_hash=h_evil,
+            )
+
+            r_clean = ingest_alert_into_case(
+                {
+                    "source": "Wazuh FIM (syscheck)",
+                    "rule_id": "554",
+                    "level": 5,
+                    "title": "File added.",
+                    "event_type": "added",
+                    "agent_id": "002",
+                    "agent": "victim-linux",
+                    "victim_ip": "192.168.214.10",
+                    "file_path": "/tmp/clean.txt",
+                    "primary_hash": h_clean,
+                },
+                now_ts=310.0,
+            )
+            finalize_case_analysis(
+                cid,
+                verdict="FALSE POSITIVE",
+                summary_text="- Phan quyet: FALSE POSITIVE",
+                alert_id=r_clean["alert_id"],
+                finding_id=r_clean["finding_id"],
+                file_path="/tmp/clean.txt",
+                primary_hash=h_clean,
+            )
+            self.assertEqual(r_clean["case"]["verdict"], "TRUE POSITIVE")
+
+            r_clean_no_q = ingest_alert_into_case(
+                {
+                    "source": "Wazuh FIM (syscheck)",
+                    "rule_id": "554",
+                    "level": 5,
+                    "title": "File added.",
+                    "event_type": "added",
+                    "agent_id": " 002 ",
+                    "agent": "victim-linux",
+                    "victim_ip": "192.168.214.10",
+                    "file_path": "/tmp/clean.txt",
+                    "primary_hash": h_clean,
+                },
+                now_ts=315.0,
+            )
+            self.assertFalse(r_clean_no_q["is_malicious_redrop"])
+
+            r_evil_by_finding = ingest_alert_into_case(
+                {
+                    "source": "Wazuh FIM (syscheck)",
+                    "rule_id": "554",
+                    "level": 5,
+                    "title": "File added.",
+                    "event_type": "added",
+                    "agent_id": " 002 ",
+                    "agent": "victim-linux",
+                    "victim_ip": "192.168.214.10",
+                    "file_path": r"\tmp\evil.bin",
+                    "primary_hash": h_evil,
+                },
+                now_ts=318.0,
+            )
+            self.assertTrue(r_evil_by_finding["is_malicious_redrop"])
+
+            STATE["endpoint_containment"]["002"] = {
+                "agent_id": "002",
+                "quarantined_files": [r"/tmp//evil.bin"],
+                "isolation_status": "NORMAL",
+            }
+
+            r_clean_again = ingest_alert_into_case(
+                {
+                    "source": "Wazuh FIM (syscheck)",
+                    "rule_id": "554",
+                    "level": 5,
+                    "title": "File added.",
+                    "event_type": "added",
+                    "agent_id": " 002 ",
+                    "agent": "victim-linux",
+                    "victim_ip": "192.168.214.10",
+                    "file_path": "/tmp/clean.txt",
+                    "primary_hash": h_clean,
+                },
+                now_ts=320.0,
+            )
+            self.assertFalse(r_clean_again["is_malicious_redrop"])
+
+            r_evil_again = ingest_alert_into_case(
+                {
+                    "source": "Wazuh FIM (syscheck)",
+                    "rule_id": "554",
+                    "level": 5,
+                    "title": "File added.",
+                    "event_type": "added",
+                    "agent_id": " 002 ",
+                    "agent": "victim-linux",
+                    "victim_ip": "192.168.214.10",
+                    "file_path": r"\tmp\evil.bin",
+                    "primary_hash": "3" * 64,
+                },
+                now_ts=330.0,
+            )
+            self.assertTrue(r_evil_again["is_malicious_redrop"])
 
 
 if __name__ == "__main__":

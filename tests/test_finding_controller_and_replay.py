@@ -276,3 +276,35 @@ class TestFindingControllerAndReplay(unittest.TestCase):
                 case_obj.pop("analyzing_since_ts", None)
                 with _CASE_EXEC_LOCKS_GUARD:
                     _ACTIVE_CASE_REPLAYS.discard(cid)
+
+    def test_is_analyzing_stays_true_during_save_persistent_state_even_without_pending_queue(self):
+        analyzing_during_save = []
+        busy_during_save = []
+
+        def fake_controller_save():
+            case_obj = STATE["cases"][0]
+            analyzing_during_save.append(bool(case_obj.get("is_analyzing")))
+            busy_during_save.append(is_case_busy(case_obj["id"]))
+            return True
+
+        with patch("core.controller.tool_check_ip_reputation", return_value="Clean"), \
+             patch("core.controller.call_ollama", return_value={"message": {"role": "assistant", "content": '{"verdict": "FALSE POSITIVE", "mitre": [], "threat_intelligence": "Normal", "reasoning": "Harmless"}'}}), \
+             patch("core.controller.save_persistent_state", side_effect=fake_controller_save), \
+             patch("core.case_manager.save_persistent_state"):
+            run_agent_loop(
+                {
+                    "source": "pfSense",
+                    "rule_id": "100101",
+                    "level": 5,
+                    "title": "pfSense Block",
+                    "src_ip": "192.168.63.155",
+                    "victim_ip": "192.168.214.10",
+                    "dest_port": 443,
+                }
+            )
+
+        case_obj = STATE["cases"][0]
+        self.assertEqual(case_obj.get("pending_finding_queue"), [])
+        self.assertEqual(analyzing_during_save, [True])
+        self.assertEqual(busy_during_save, [True])
+        self.assertFalse(case_obj["is_analyzing"])

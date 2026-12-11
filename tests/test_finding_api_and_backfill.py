@@ -193,6 +193,66 @@ class TestFindingApiAndBackfill(unittest.TestCase):
         self.assertFalse(rej_path["busy"])
         self.assertIn("FND-MISSING-99", rej_path["message"])
 
+    def test_get_case_findings_returns_deepcopy_and_replay_rejects_blank_finding_id(self):
+        with patch("core.case_manager.save_persistent_state"):
+            r1 = ingest_alert_into_case(
+                {
+                    "source": "pfSense",
+                    "rule_id": "100101",
+                    "level": 7,
+                    "title": "pfSense",
+                    "src_ip": "192.168.63.160",
+                    "victim_ip": "192.168.214.10",
+                    "dest_port": 22,
+                },
+                now_ts=100.0,
+            )
+            cid = r1["case"]["id"]
+            r1["case"]["is_analyzing"] = True
+            r1["case"]["analyzing_since_ts"] = 105.0
+            ingest_alert_into_case(
+                {
+                    "source": "pfSense / Suricata Syslog",
+                    "rule_id": "100200",
+                    "level": 12,
+                    "title": "Suricata NIDS: ET EXPLOIT SQLi",
+                    "src_ip": "192.168.63.160",
+                    "victim_ip": "192.168.214.10",
+                    "dest_port": 80,
+                },
+                now_ts=110.0,
+            )
+            r1["case"]["is_analyzing"] = False
+
+        get_findings_route = _import_route("get_case_findings")
+        replay_finding_route = _import_route("replay_case_finding")
+
+        res = get_findings_route(cid)
+        self.assertTrue(res["success"])
+        self.assertEqual(len(res["findings"]), 2)
+        self.assertEqual(len(res["pending_finding_queue"]), 1)
+
+        orig_alert_count = len(STATE["cases"][0]["findings"][0]["alerts"])
+        orig_queue_reason = STATE["cases"][0]["pending_finding_queue"][0]["reason"]
+        res["findings"][0]["verdict"] = "MUTATED"
+        res["findings"][0]["alerts"].append({"alert_id": "FAKE"})
+        res["findings"][0]["mitre_tags"].append("T9999")
+        res["pending_finding_queue"][0]["reason"] = "MUTATED_QUEUE"
+
+        self.assertNotEqual(STATE["cases"][0]["findings"][0]["verdict"], "MUTATED")
+        self.assertEqual(len(STATE["cases"][0]["findings"][0]["alerts"]), orig_alert_count)
+        self.assertNotIn("T9999", STATE["cases"][0]["findings"][0]["mitre_tags"])
+        self.assertEqual(STATE["cases"][0]["pending_finding_queue"][0]["reason"], orig_queue_reason)
+
+        with patch("core.controller.try_start_case_replay") as mock_replay:
+            blank_res = replay_finding_route(cid, "   ")
+            empty_res = replay_finding_route(cid, "")
+        self.assertFalse(blank_res["success"])
+        self.assertFalse(blank_res["busy"])
+        self.assertFalse(empty_res["success"])
+        self.assertFalse(empty_res["busy"])
+        mock_replay.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

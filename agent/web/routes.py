@@ -1,5 +1,6 @@
 import os
 import re
+import copy
 import json
 import threading
 from datetime import datetime
@@ -12,6 +13,7 @@ from tools.firewall_tools import clear_all_pfsense_blocks, tool_unblock_firewall
 from core.misp_vault import get_ioc_records, add_ioc_record, fetch_open_misp_feeds
 from core.case_manager import (
     _CASE_LOCK,
+    _ensure_case_alert_ids_locked,
     close_expired_cases,
     ensure_all_case_alert_ids,
     get_case_by_id,
@@ -179,12 +181,14 @@ def get_case_findings(case_id: str):
                 "total": 0,
                 "message": f"Không tìm thấy Case {case_id}.",
             }
+        _ensure_case_alert_ids_locked(case_obj)
         ensure_case_findings(case_obj, format_ts_fn=format_vn_time)
-        findings = [dict(f) for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
-        pending_q = [dict(q) for q in (case_obj.get("pending_finding_queue") or []) if isinstance(q, dict)]
+        case_id_val = case_obj.get("id", clean_id)
+        findings = copy.deepcopy([f for f in (case_obj.get("findings") or []) if isinstance(f, dict)])
+        pending_q = copy.deepcopy([q for q in (case_obj.get("pending_finding_queue") or []) if isinstance(q, dict)])
     return {
         "success": True,
-        "case_id": case_obj.get("id", clean_id),
+        "case_id": case_id_val,
         "findings": findings,
         "pending_finding_queue": pending_q,
         "total": len(findings),
@@ -204,7 +208,10 @@ def replay_case(case_id: str, payload: Optional[dict] = Body(default=None)):
 @router.post("/api/cases/{case_id}/findings/{finding_id}/replay")
 def replay_case_finding(case_id: str, finding_id: str):
     from core.controller import try_start_case_replay
-    ok, busy, msg = try_start_case_replay(case_id, finding_id=finding_id)
+    clean_fid = str(finding_id or "").strip()
+    if not clean_fid:
+        return {"success": False, "busy": False, "message": "Thiếu finding_id hợp lệ để replay Finding."}
+    ok, busy, msg = try_start_case_replay(case_id, finding_id=clean_fid)
     return {"success": ok, "busy": busy, "message": msg}
 
 @router.get("/api/cases/{case_id}/graph")
