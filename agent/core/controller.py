@@ -500,21 +500,21 @@ def _case_has_execution_evidence(
     *,
     allow_sibling_ep_proc: bool = False,
 ) -> bool:
-    """Kiểm tra Finding mục tiêu (và tùy chọn sibling EP_PROC đang OPEN) hoặc Case đã có bằng chứng thực thi hay chưa."""
+    """Kiểm tra Finding mục tiêu (và tùy chọn sibling EP_PROC đang OPEN) hoặc Case chưa có Finding đã có bằng chứng thực thi hay chưa."""
     if not isinstance(case_obj, dict):
         return False
-    if target_finding is not None:
-        if _finding_has_execution_evidence(target_finding):
+    findings = [f for f in (case_obj.get("findings") or []) if isinstance(f, dict)]
+    if target_finding is not None or findings:
+        if target_finding is not None and _finding_has_execution_evidence(target_finding):
             return True
         if allow_sibling_ep_proc:
-            target_id = target_finding.get("id")
-            for fnd in case_obj.get("findings") or []:
-                if not isinstance(fnd, dict):
-                    continue
-                if target_id is not None and fnd.get("id") == target_id:
-                    continue
-                if fnd is target_finding:
-                    continue
+            target_id = target_finding.get("id") if target_finding is not None else None
+            for fnd in findings:
+                if target_finding is not None:
+                    if target_id is not None and fnd.get("id") == target_id:
+                        continue
+                    if fnd is target_finding:
+                        continue
                 if str(fnd.get("status") or "OPEN").strip().upper() != "OPEN":
                     continue
                 if not str(fnd.get("finding_key") or "").startswith("EP_PROC:"):
@@ -605,7 +605,8 @@ def _execute_case_analysis_step(
     # GIAI ĐOẠN 1 (FAST CONTAINMENT): PHẢN ỨNG TỨC THÌ TẠI MÁY TRẠM QUA WAZUH AR
     # =========================================================================
     is_endpoint_event = is_fim or (src_ip in ["unknown", None, ""])
-    valid_agent, _ = validate_target_agent(agent_id)
+    valid_agent, validated_agent_id = validate_target_agent(agent_id)
+    clean_agent_id = validated_agent_id if valid_agent else agent_id.strip()
     is_malicious_ti = bool(
         pre_enriched_hash_result and "VERDICT: MALICIOUS" in str(pre_enriched_hash_result).upper()
     )
@@ -614,7 +615,7 @@ def _execute_case_analysis_step(
     phase1_info = None
     if not is_manual_replay and is_endpoint_event and valid_agent:
         allow_phase1, _phase1_reason = should_allow_auto_phase1(
-            agent_id=agent_id,
+            agent_id=clean_agent_id,
             file_path=file_path,
             alert_level=alert_level,
             is_malicious_ti=is_malicious_ti,
@@ -623,7 +624,7 @@ def _execute_case_analysis_step(
         )
         if allow_phase1:
             phase1_info = execute_phase1_fast_containment(
-                agent_id=agent_id,
+                agent_id=clean_agent_id,
                 agent_name=agent_name,
                 victim_ip=victim_ip,
                 file_path=file_path,
@@ -1043,7 +1044,7 @@ def _execute_case_analysis_step(
             rl_ok, rl_msg = check_and_record_rate_limit("endpoint_contain", already_recorded=False)
             if rl_ok:
                 phase1_info = execute_phase1_fast_containment(
-                    agent_id=agent_id,
+                    agent_id=clean_agent_id,
                     agent_name=agent_name,
                     victim_ip=victim_ip,
                     file_path=file_path,
@@ -1057,7 +1058,7 @@ def _execute_case_analysis_step(
                     rule_code="GRD_BLAST_RADIUS_RATE_LIMIT",
                     tool="execute_phase1_fast_containment",
                     action="fast_contain",
-                    target=agent_id,
+                    target=clean_agent_id,
                     reason=f"Từ chối Wazuh AR [SAFETY GATE]: {rl_msg}",
                     caller="system_phase2",
                     case_id=case_obj["id"],
@@ -1086,7 +1087,7 @@ def _execute_case_analysis_step(
             )
             is_executed_and_spreading = (has_process_evidence or has_spreading_mitre or is_malicious_redrop) and not is_pure_static_fim_final
             host_locked = (
-                str(((STATE.get("endpoint_containment") or {}).get(agent_id) or {}).get("isolation_status") or "")
+                str(((STATE.get("endpoint_containment") or {}).get(clean_agent_id) or {}).get("isolation_status") or "")
                 .strip()
                 .upper()
                 == "ISOLATED (LOCKED)"
@@ -1099,7 +1100,7 @@ def _execute_case_analysis_step(
                     else "Mã độc đã thực thi và có nguy cơ lây lan mạng / C2"
                 )
                 tool_wazuh_endpoint_response(
-                    agent_id=agent_id,
+                    agent_id=clean_agent_id,
                     action="keep_isolated",
                     file_path=file_path or "",
                     reason=keep_reason,
@@ -1110,12 +1111,12 @@ def _execute_case_analysis_step(
             elif host_locked:
                 log_event(
                     "ACTION",
-                    f"🔒 [PHASE 2 - MONOTONIC LOCK] Agent {agent_id} đã ở trạng thái ISOLATED (LOCKED) — giữ nguyên khóa cô lập mạng, bỏ qua release_isolation.",
+                    f"🔒 [PHASE 2 - MONOTONIC LOCK] Agent {clean_agent_id} đã ở trạng thái ISOLATED (LOCKED) — giữ nguyên khóa cô lập mạng, bỏ qua release_isolation.",
                 )
                 phase2_action_taken = "keep_isolated"
             else:
                 tool_wazuh_endpoint_response(
-                    agent_id=agent_id,
+                    agent_id=clean_agent_id,
                     action="release_isolation",
                     file_path=file_path or "",
                     reason="Tệp độc hại chưa thực thi / không có hành vi lây lan -> Mở cô lập mạng, giữ cách ly file",
@@ -1125,10 +1126,10 @@ def _execute_case_analysis_step(
                 phase2_action_taken = "release_isolation"
 
     if phase2_action_taken == "keep_isolated":
-        target_ep = agent_id if valid_agent else "endpoint"
+        target_ep = clean_agent_id if valid_agent else "endpoint"
         endpoint_response_summary = f"⚡ Phase 1: Cách ly & Cô lập tạm thời Agent {target_ep} -> 🔒 Phase 2: Giữ khóa cô lập mạng"
     elif phase2_action_taken == "release_isolation":
-        target_ep = agent_id if valid_agent else "endpoint"
+        target_ep = clean_agent_id if valid_agent else "endpoint"
         endpoint_response_summary = f"⚡ Phase 1: Cách ly & Cô lập tạm thời Agent {target_ep} -> 🔓 Phase 2: Đã mở cô lập mạng (Vẫn giữ cách ly file)"
 
     # Cập nhật thống kê STATE (QUY TẮC 8)

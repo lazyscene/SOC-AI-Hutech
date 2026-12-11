@@ -235,3 +235,91 @@ class TestFindingContainmentGuards(unittest.TestCase):
             })
         self.assertFalse(any(ev.get("rule_code") == "GRD_STATIC_FIM_NO_EXECUTION" for ev in STATE["guardrail_events"]))
         self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "ISOLATED (LOCKED)")
+
+    def test_whitespace_agent_id_preserves_isolated_locked_in_phase2(self):
+        STATE["endpoint_containment"]["003"] = {
+            "agent_id": "003",
+            "victim_ip": "192.168.45.17",
+            "phase": "PHASE_2_LOCKED",
+            "isolation_status": "ISOLATED (LOCKED)",
+            "quarantined_files": [r"c:\users\victim2\downloads\first.exe"],
+        }
+        with patch("core.controller.tool_check_file_hash", return_value="[TI Hash] CIRCL KnownMalicious. Verdict: MALICIOUS"), \
+             patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(True, "OK")), \
+             patch("core.controller.tool_wazuh_endpoint_response") as mock_ep, \
+             patch.dict(TOOLS_MAP, {"tool_wazuh_endpoint_response": mock_ep}), \
+             patch("core.controller.call_ollama", return_value={"message": {"role": "assistant", "content": '{"verdict": "TRUE POSITIVE", "mitre": ["T1204"], "threat_intelligence": "MALICIOUS", "reasoning": "Locked check"}'}}), \
+             patch("core.controller.save_persistent_state"), \
+             patch("core.case_manager.save_persistent_state"):
+            run_agent_loop({
+                "source": "Wazuh FIM (syscheck)",
+                "rule_id": "554",
+                "level": 5,
+                "title": "File added.",
+                "agent": "victim-windows-10",
+                "agent_id": " 003 ",
+                "src_ip": "unknown",
+                "victim_ip": "192.168.45.17",
+                "file_path": r"c:\users\victim2\downloads\fourth.exe",
+                "event_type": "added",
+                "primary_hash": "e" * 64,
+            })
+        self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "ISOLATED (LOCKED)")
+        self.assertNotIn(" 003 ", STATE["endpoint_containment"])
+        self.assertFalse(any(c.kwargs.get("action") == "release_isolation" for c in mock_ep.call_args_list))
+        self.assertIn("Giữ khóa cô lập mạng", STATE["decisions"][0]["endpoint_response"])
+
+    def test_target_finding_none_with_non_empty_findings_does_not_fallback_to_case_wide_evidence(self):
+        case_with_only_file_and_closed_proc = {
+            "seen_processes": ["powershell.exe"],
+            "incident_alerts": [
+                {"rule_id": "92057", "process_name": "powershell.exe", "title": "Suspicious PowerShell"}
+            ],
+            "findings": [
+                {
+                    "id": "F-FILE",
+                    "finding_key": "EP_FILE:/tmp/a",
+                    "status": "OPEN",
+                    "alerts": [{"full_log": "execve"}],
+                },
+                {
+                    "id": "F-PROC-CLOSED",
+                    "finding_key": "EP_PROC:powershell.exe:92057",
+                    "status": "CLOSED",
+                    "process_name": "powershell.exe",
+                    "alerts": [{"rule_id": "92057", "process_name": "powershell.exe"}],
+                },
+            ],
+        }
+        self.assertFalse(
+            _case_has_execution_evidence(case_with_only_file_and_closed_proc, None, allow_sibling_ep_proc=False)
+        )
+        self.assertFalse(
+            _case_has_execution_evidence(case_with_only_file_and_closed_proc, None, allow_sibling_ep_proc=True)
+        )
+
+        case_with_open_proc = {
+            "seen_processes": ["powershell.exe"],
+            "incident_alerts": [
+                {"rule_id": "92057", "process_name": "powershell.exe", "title": "Suspicious PowerShell"}
+            ],
+            "findings": [
+                {
+                    "id": "F-PROC-OPEN",
+                    "finding_key": "EP_PROC:powershell.exe:92057",
+                    "status": "OPEN",
+                    "process_name": "powershell.exe",
+                    "alerts": [{"rule_id": "92057", "process_name": "powershell.exe"}],
+                },
+            ],
+        }
+        self.assertFalse(_case_has_execution_evidence(case_with_open_proc, None, allow_sibling_ep_proc=False))
+        self.assertTrue(_case_has_execution_evidence(case_with_open_proc, None, allow_sibling_ep_proc=True))
+
+        # Legacy Case without Findings still falls back to seen_processes / incident_alerts
+        legacy_case = {
+            "findings": [],
+            "seen_processes": ["powershell.exe"],
+            "incident_alerts": [],
+        }
+        self.assertTrue(_case_has_execution_evidence(legacy_case, None, allow_sibling_ep_proc=False))
