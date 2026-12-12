@@ -713,15 +713,10 @@ function _syncAlertsCommandChrome(all, queueCounts, filters) {
 }
 
 function renderAlertsFromCache(force = false) {
-    const panelEl = document.getElementById('alert-panel');
     const splitWrap = document.getElementById('alerts-split-view');
     const tableWrap = document.getElementById('alerts-table-view');
     const detailWrap = document.getElementById('alert-detail-view');
     if (!splitWrap || !tableWrap || !detailWrap) return;
-
-    if (panelEl) {
-        panelEl.classList.toggle('lg:h-[calc(100vh-6.25rem)]', alertViewMode === 'split');
-    }
 
     const { all, filtered, queueCounts, filters } = _getFilteredGlobalAlerts();
     _syncAlertsCommandChrome(all, queueCounts, filters);
@@ -732,6 +727,7 @@ function renderAlertsFromCache(force = false) {
             const found = findAlertInCache(selectedAlertId);
             if (found.alert && found.caseObj) {
                 tableWrap.classList.add('hidden');
+                tableWrap.classList.remove('flex');
                 detailWrap.classList.remove('hidden');
                 detailWrap.classList.add('flex');
                 _renderAlertDetailWorkspace(found, all, detailWrap, force);
@@ -743,12 +739,14 @@ function renderAlertsFromCache(force = false) {
         detailWrap.classList.add('hidden');
         detailWrap.classList.remove('flex');
         tableWrap.classList.remove('hidden');
+        tableWrap.classList.add('flex');
         _renderAlertsTableView(filtered, filters, force);
         return;
     }
 
     // Split Master-Detail Mode (Default)
     tableWrap.classList.add('hidden');
+    tableWrap.classList.remove('flex');
     detailWrap.classList.add('hidden');
     detailWrap.classList.remove('flex');
     splitWrap.classList.remove('hidden');

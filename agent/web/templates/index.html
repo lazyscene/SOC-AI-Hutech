@@ -80,6 +80,14 @@
                             <span id="btn-alert-count" class="sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-blue-500/15 text-blue-600 dark:text-blue-300 border border-blue-500/25">0</span>
                         </button>
 
+                        <button id="btn-toggle-controls" data-view="controls" onclick="switchView('controls')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
+                            <span class="flex items-center gap-2.5 min-w-0">
+                                <i data-lucide="scale" class="h-4 w-4 shrink-0"></i>
+                                <span class="sidebar-label truncate">Controls</span>
+                            </span>
+                            <span id="btn-controls-count" class="sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">0</span>
+                        </button>
+
                         <button id="btn-toggle-rooms" data-view="rooms" onclick="switchView('rooms')" class="sidebar-nav-btn w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition">
                             <span class="flex items-center gap-2.5 min-w-0">
                                 <i data-lucide="shield-alert" class="h-4 w-4 shrink-0"></i>
@@ -168,7 +176,7 @@
             </header>
 
             <!-- SCROLLABLE MAIN WORKSPACE -->
-            <main class="flex-1 min-h-0 overflow-y-auto bg-background p-4 sm:p-5 space-y-5">
+            <main id="app-main" class="flex-1 min-h-0 overflow-y-auto bg-background p-4 sm:p-5 space-y-5">
 
                 <!-- ==================== VIEW 1: DASHBOARD ==================== -->
                 <section id="view-dashboard" class="workspace-view max-w-7xl mx-auto space-y-5">
@@ -242,7 +250,13 @@
                                 <span class="h-7 w-7 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center"><i data-lucide="shield" class="h-4 w-4"></i></span>
                             </div>
                             <div id="st-blocked" class="text-xs font-mono text-amber-600 dark:text-amber-300 mt-2 break-all max-h-14 overflow-y-auto">Chưa có</div>
-                            <div class="text-[11px] text-muted-foreground mt-1">IP blocked / Endpoint isolated</div>
+                            <div class="flex items-center justify-between gap-2 mt-1">
+                                <span id="dash-controls-pending-pill" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35">0 chờ duyệt</span>
+                                <button type="button" onclick="switchView('controls')" class="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline">
+                                    <span>Mở Controls</span>
+                                    <i data-lucide="arrow-right" class="h-3 w-3"></i>
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -407,7 +421,7 @@
                                 </div>
                             </header>
 
-                            <!-- 4 Underline Tabs -->
+                            <!-- 3 Underline Tabs -->
                             <nav class="flex items-center gap-1 overflow-x-auto border-b border-border bg-card px-4" aria-label="War room sections">
                                 <button id="room-subtab-board" type="button" onclick="setRoomSubTab('board')" class="iris-underline-tab">
                                     <i data-lucide="bar-chart-3" class="h-3.5 w-3.5"></i>
@@ -418,11 +432,6 @@
                                     <span>Stream</span>
                                     <span id="room-tab-stream-badge" class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">0</span>
                                 </button>
-                                <button id="room-subtab-decisions" type="button" onclick="setRoomSubTab('decisions')" class="iris-underline-tab">
-                                    <i data-lucide="scale" class="h-3.5 w-3.5"></i>
-                                    <span>Decisions</span>
-                                    <span id="room-tab-decisions-badge" class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">0</span>
-                                </button>
                                 <button id="room-subtab-cases" type="button" onclick="setRoomSubTab('cases')" class="iris-underline-tab">
                                     <i data-lucide="folder-open" class="h-3.5 w-3.5"></i>
                                     <span>Cases</span>
@@ -432,6 +441,7 @@
 
                             <!-- TAB 1: BOARD OVERVIEW & SCOPE ASSETS -->
                             <div id="room-sec-board" class="p-5 space-y-5 bg-background/40">
+                                <div id="room-board-pending-banner" class="hidden"></div>
                                 <div id="room-board-kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
 
                                 <div class="rounded-lg border border-border bg-card overflow-hidden">
@@ -526,52 +536,7 @@
                                 </aside>
                             </div>
 
-                            <!-- TAB 3: DECISIONS (MASTER-DETAIL 2-COLUMN WORKSPACE) -->
-                            <div id="room-sec-decisions" class="hidden flex flex-col lg:flex-row lg:h-[620px] lg:max-h-[620px] overflow-hidden">
-                                <!-- Left Master Column -->
-                                <div class="w-full lg:w-[370px] shrink-0 min-h-0 overflow-hidden border-b lg:border-b-0 lg:border-r border-border flex flex-col bg-card">
-                                    <div class="shrink-0 p-4 border-b border-border space-y-3">
-                                        <div class="flex items-center justify-between gap-2">
-                                            <div>
-                                                <h3 class="text-sm font-semibold text-foreground">Decisions</h3>
-                                                <div id="room-decisions-summary" class="text-[11px] font-mono text-muted-foreground">0 Active · 0 Reverted</div>
-                                            </div>
-                                            <div class="flex items-center gap-1.5">
-                                                <button type="button" onclick="setRoomSubTab('stream')" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition" title="Quay về Chat Stream">
-                                                    <i data-lucide="message-square" class="h-3.5 w-3.5"></i>
-                                                    <span>Về Chat</span>
-                                                </button>
-                                                <button type="button" onclick="openCreateDecisionModal()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold transition">
-                                                    <i data-lucide="plus" class="h-3.5 w-3.5"></i>
-                                                    <span>Tạo Decision</span>
-                                                </button>
-                                            </div>
-                                        </div>
-
-                                        <!-- Status Filter Chips -->
-                                        <div id="room-dec-filter-chips" class="flex flex-wrap items-center gap-1.5"></div>
-
-                                        <!-- Search + Case Filter -->
-                                        <div class="flex items-center gap-2">
-                                            <div class="relative flex-1 min-w-0">
-                                                <i data-lucide="search" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"></i>
-                                                <input id="room-dec-search" oninput="onDecisionFilterChange()" type="text" placeholder="Tìm DEC-xxxx, IP, file..." class="iris-input w-full pl-8 pr-2.5 py-1.5 text-xs font-mono">
-                                            </div>
-                                            <select id="room-dec-case-filter" onchange="onDecisionFilterChange()" class="iris-input px-2 py-1.5 text-xs font-mono max-w-[125px]">
-                                                <option value="">All cases</option>
-                                            </select>
-                                        </div>
-                                    </div>
-
-                                    <!-- Scrollable Master Decision List -->
-                                    <div id="room-decisions-master-list" class="h-[420px] max-h-[420px] lg:h-auto lg:max-h-none lg:flex-1 min-h-0 overflow-y-auto divide-y divide-border/70"></div>
-                                </div>
-
-                                <!-- Right Detail Canvas -->
-                                <div id="room-decision-detail-canvas" class="flex-1 min-w-0 bg-background/40 p-5 overflow-y-auto max-h-[620px]"></div>
-                            </div>
-
-                            <!-- TAB 4: CASES ATTACH / DETACH -->
+                            <!-- TAB 3: CASES ATTACH / DETACH -->
                             <div id="room-sec-cases" class="hidden p-5 grid grid-cols-12 gap-4 bg-background/40">
                                 <div class="col-span-12 lg:col-span-4 rounded-lg border border-border bg-card p-3.5 space-y-3">
                                     <div class="flex justify-between items-center">
@@ -705,11 +670,11 @@
                     </div>
                 </section>
 
-                <!-- ==================== VIEW 3B: ALERTS TRIAGE WORKSPACE (SPLIT-PANE + TABLE MODE) ==================== -->
-                <section id="view-alerts" class="workspace-view hidden max-w-[1600px] mx-auto">
-                    <div id="alert-panel" class="iris-flat-surface flex flex-col">
+                <!-- ==================== VIEW 3B: ALERTS TRIAGE WORKSPACE (FULL-BLEED SPLIT-PANE + TABLE MODE) ==================== -->
+                <section id="view-alerts" class="workspace-view hidden w-full lg:flex-1 lg:min-h-0 flex flex-col">
+                    <div id="alert-panel" class="iris-fullbleed-surface lg:flex-1 lg:min-h-0 flex flex-col lg:overflow-hidden">
                         <!-- 1. Top Command Bar -->
-                        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-border bg-card">
+                        <div class="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-border bg-card">
                             <div class="flex flex-wrap items-center gap-2.5 min-w-0">
                                 <h2 id="alert-total-heading" class="text-sm font-bold tracking-tight text-foreground font-mono">0 Alerts</h2>
                                 <span id="alert-summary-count" class="text-[11px] font-mono text-muted-foreground">0 mới</span>
@@ -738,7 +703,7 @@
                         </div>
 
                         <!-- 2. Full-Width Search Strip -->
-                        <div class="px-4 py-2 border-b border-border bg-card/80">
+                        <div class="shrink-0 px-4 py-2 border-b border-border bg-card/80">
                             <div class="relative flex items-center">
                                 <i data-lucide="search" class="pointer-events-none absolute left-3 h-3.5 w-3.5 text-muted-foreground"></i>
                                 <input id="alert-search" oninput="onAlertFilterChange()" type="text" placeholder="Tìm nhanh alert theo ID, tiêu đề, IP, Rule ID, hash, file path, Case ID, tag..." class="iris-input w-full pl-9 pr-16 py-1.5 font-mono text-xs">
@@ -752,7 +717,7 @@
                         </div>
 
                         <!-- 3. Collapsible Advanced Filter Bar -->
-                        <div id="alert-advanced-filters" class="hidden border-b border-border bg-muted/20 px-4 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+                        <div id="alert-advanced-filters" class="shrink-0 hidden border-b border-border bg-muted/20 px-4 py-2.5 flex flex-wrap items-center gap-2 text-xs">
                             <select id="alert-filter-status" onchange="onAlertFilterChange()" class="iris-input px-2.5 py-1.5 text-xs">
                                 <option value="">Tất cả triage</option>
                                 <option value="NEW">New</option>
@@ -784,9 +749,9 @@
                         </div>
 
                         <!-- 4. Split Master-Detail Workspace (Default) -->
-                        <div id="alerts-split-view" class="flex-1 min-h-0 flex flex-col lg:flex-row">
+                        <div id="alerts-split-view" class="lg:flex-1 lg:min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
                             <!-- Left Queue Column -->
-                            <div class="w-full lg:w-[355px] xl:w-[390px] shrink-0 border-b lg:border-b-0 lg:border-r border-border flex flex-col bg-card min-h-0">
+                            <div class="w-full lg:w-[355px] xl:w-[390px] shrink-0 border-b lg:border-b-0 lg:border-r border-border flex flex-col bg-card lg:min-h-0">
                                 <!-- Quick Queue Tabs -->
                                 <div id="alerts-quick-tabs" class="flex flex-wrap items-center gap-1 border-b border-border px-2.5 py-1.5 bg-card shrink-0"></div>
 
@@ -812,12 +777,12 @@
                             </div>
 
                             <!-- Center + Right Split Detail Workspace -->
-                            <div id="alert-split-detail-pane" class="flex-1 min-w-0 flex flex-col min-h-0 bg-background/30"></div>
+                            <div id="alert-split-detail-pane" class="flex-1 min-w-0 flex flex-col lg:min-h-0 bg-background/30"></div>
                         </div>
 
                         <!-- 5. Full-Width Table Mode -->
-                        <div id="alerts-table-view" class="hidden">
-                            <div id="alerts-table-wrap" class="overflow-x-auto max-h-[68vh]">
+                        <div id="alerts-table-view" class="hidden flex-1 min-h-0 flex-col">
+                            <div id="alerts-table-wrap" class="flex-1 min-h-0 overflow-auto">
                                 <table class="iris-table">
                                     <thead class="sticky top-0 z-10">
                                         <tr>
@@ -834,11 +799,117 @@
                                 </table>
                             </div>
 
-                            <div id="alerts-pagination" class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-2.5 text-xs text-muted-foreground bg-muted/15"></div>
+                            <div id="alerts-pagination" class="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-2.5 text-xs text-muted-foreground bg-muted/15"></div>
                         </div>
 
                         <!-- 6. Standalone Full-Width Detail Container (Used in Table Mode) -->
-                        <div id="alert-detail-view" class="hidden flex-col min-h-[620px]"></div>
+                        <div id="alert-detail-view" class="hidden flex-col flex-1 min-h-0 overflow-y-auto"></div>
+                    </div>
+                </section>
+
+                <!-- ==================== VIEW 3C: CONTROLS & APPROVALS (FULL-BLEED GLOBAL LEDGER) ==================== -->
+                <section id="view-controls" class="workspace-view hidden w-full lg:flex-1 lg:min-h-0 flex flex-col">
+                    <div id="controls-panel" class="iris-fullbleed-surface lg:flex-1 lg:min-h-0 flex flex-col lg:overflow-hidden">
+                        <!-- 1. Top Command Bar -->
+                        <div class="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-border bg-card">
+                            <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                                <h2 class="text-sm font-semibold tracking-tight text-foreground inline-flex items-center gap-2">
+                                    <i data-lucide="scale" class="h-4 w-4 text-amber-500"></i>
+                                    <span>Controls &amp; Approvals</span>
+                                </h2>
+                                <span id="controls-summary-meta" class="text-[11px] font-mono text-muted-foreground">0 active · 0 chờ duyệt · 0 reverted</span>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button id="btn-controls-sync-pfsense" type="button" onclick="syncPfsenseFromControls()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition" title="Đồng bộ IP blocklist từ pfSense">
+                                    <i data-lucide="globe" class="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400"></i>
+                                    <span>Sync pfSense</span>
+                                </button>
+                                <button id="btn-controls-refresh" type="button" onclick="refreshControlsNow()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition" title="Làm mới dữ liệu Controls">
+                                    <i data-lucide="refresh-cw" class="h-3.5 w-3.5 text-muted-foreground"></i>
+                                    <span>Refresh</span>
+                                </button>
+                                <button type="button" onclick="openCreateDecisionModal({ mode: 'global' })" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white text-xs font-semibold shadow-sm transition">
+                                    <i data-lucide="plus" class="h-3.5 w-3.5"></i>
+                                    <span>Tạo Control</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- 2. Interactive 4-Tile KPI Strip -->
+                        <div id="controls-kpi-strip" class="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-2 px-4 py-2 border-b border-border bg-muted/20"></div>
+
+                        <!-- 3. Filter & Smart Grouping Bar -->
+                        <div class="shrink-0 px-4 py-2 border-b border-border bg-card space-y-2">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div id="controls-status-chips" class="flex flex-wrap items-center gap-1.5"></div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <div class="inline-flex items-center rounded-lg border border-border bg-muted/30 p-0.5 text-xs">
+                                        <button id="btn-controls-group-case" type="button" onclick="setControlsGroupMode('case')" class="px-2.5 py-1 rounded-md text-[11px] font-medium transition">Theo Case</button>
+                                        <button id="btn-controls-group-target" type="button" onclick="setControlsGroupMode('target')" class="px-2.5 py-1 rounded-md text-[11px] font-medium transition">Theo Host</button>
+                                        <button id="btn-controls-group-flat" type="button" onclick="setControlsGroupMode('flat')" class="px-2.5 py-1 rounded-md text-[11px] font-medium transition">Phẳng</button>
+                                    </div>
+                                    <button id="btn-controls-toggle-groups" type="button" onclick="toggleAllControlGroups()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card hover:bg-muted text-[11px] font-medium text-foreground transition" title="Mở rộng / Thu gọn toàn bộ nhóm">
+                                        <i data-lucide="chevrons-up-down" class="h-3 w-3 text-muted-foreground"></i>
+                                        <span>Mở / Thu gọn</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2">
+                                <div class="relative flex-1 min-w-[210px] flex items-center">
+                                    <i data-lucide="search" class="pointer-events-none absolute left-3 h-3.5 w-3.5 text-muted-foreground"></i>
+                                    <input id="controls-search" oninput="onControlsFilterChange()" type="text" placeholder="Tìm DEC-xxxx, IP, Agent, file path, Case ID..." class="iris-input w-full pl-9 pr-16 py-1.5 font-mono text-xs">
+                                    <div class="absolute right-2 flex items-center gap-1.5">
+                                        <button id="btn-controls-search-clear" type="button" onclick="clearControlsSearch()" title="Xóa tìm kiếm" class="hidden inline-flex items-center justify-center h-5 w-5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition">
+                                            <i data-lucide="x" class="h-3 w-3"></i>
+                                        </button>
+                                        <kbd class="iris-kbd">/</kbd>
+                                    </div>
+                                </div>
+                                <select id="controls-filter-action" onchange="onControlsFilterChange()" class="iris-input px-2.5 py-1.5 text-xs font-mono">
+                                    <option value="">Tất cả loại</option>
+                                    <option value="BLOCK_IP">BLOCK_IP</option>
+                                    <option value="ISOLATE_ENDPOINT">ISOLATE_ENDPOINT</option>
+                                    <option value="QUARANTINE_FILE">QUARANTINE_FILE</option>
+                                    <option value="RELEASE_ENDPOINT">RELEASE_ENDPOINT</option>
+                                    <option value="FLAG_ASSET">FLAG_ASSET</option>
+                                    <option value="CLOSE_CASE">CLOSE_CASE</option>
+                                </select>
+                                <select id="controls-filter-room" onchange="onControlsFilterChange()" class="iris-input px-2.5 py-1.5 text-xs font-mono max-w-[185px]">
+                                    <option value="">Tất cả phạm vi</option>
+                                </select>
+                                <select id="controls-filter-case" onchange="onControlsFilterChange()" class="iris-input px-2.5 py-1.5 text-xs font-mono max-w-[165px]">
+                                    <option value="">Tất cả Case</option>
+                                </select>
+                                <button id="btn-controls-reset-filters" type="button" onclick="resetControlsFilters()" class="hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs text-muted-foreground hover:text-foreground transition">
+                                    <i data-lucide="x" class="h-3 w-3"></i>
+                                    <span>Đặt lại</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- 4. Split Master-Detail Workspace -->
+                        <div id="controls-split-view" class="lg:flex-1 lg:min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
+                            <!-- Left Grouped / Flat Queue Column -->
+                            <div class="w-full lg:w-[400px] xl:w-[430px] shrink-0 border-b lg:border-b-0 lg:border-r border-border flex flex-col bg-card lg:min-h-0">
+                                <div class="flex items-center justify-between px-3.5 py-1.5 border-b border-border bg-muted/20 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                                    <span id="controls-queue-header-label">NHÓM THEO CASE</span>
+                                    <span id="controls-queue-count-label" class="font-mono">0 controls</span>
+                                </div>
+                                <div id="controls-queue-list" class="lg:flex-1 lg:min-h-0 max-h-[420px] lg:max-h-none overflow-y-auto divide-y divide-border/70"></div>
+                                <div class="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-border bg-muted/15 text-[11px] text-muted-foreground shrink-0">
+                                    <span class="hidden sm:inline-flex items-center gap-1.5 font-mono text-[10px]">
+                                        <kbd class="iris-kbd">j</kbd><kbd class="iris-kbd">k</kbd><span>duyệt</span>
+                                        <kbd class="iris-kbd">/</kbd><span>tìm</span>
+                                    </span>
+                                    <span id="controls-queue-footer-meta" class="font-mono text-[10px] ml-auto">0 nhóm</span>
+                                </div>
+                            </div>
+
+                            <!-- Right Detail Inspector -->
+                            <div id="controls-detail-canvas" class="flex-1 min-w-0 lg:min-h-0 overflow-y-auto bg-background/30 p-5"></div>
+                        </div>
                     </div>
                 </section>
 
@@ -1136,11 +1207,18 @@
                 </button>
             </div>
             <form onsubmit="submitNewDecision(event)" class="space-y-3 text-xs">
+                <div>
+                    <label for="dec-room-id" class="block font-medium text-muted-foreground mb-1">Phòng tác chiến (Tùy chọn)</label>
+                    <select id="dec-room-id" onchange="onCreateDecisionRoomChange()" class="iris-input w-full px-2.5 py-2 text-xs font-mono">
+                        <option value="">Độc lập (Không gắn Room)</option>
+                    </select>
+                    <div id="dec-room-hint" class="text-[11px] text-muted-foreground mt-1"></div>
+                </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label for="dec-case-id" class="block font-medium text-muted-foreground mb-1">Case ngữ cảnh</label>
                         <select id="dec-case-id" onchange="prefillDecisionTarget()" class="iris-input w-full px-2.5 py-2 text-xs font-mono">
-                            <option value="">Chung Room</option>
+                            <option value="">Độc lập (Không gắn Case)</option>
                         </select>
                     </div>
                     <div>
@@ -1238,6 +1316,7 @@
     <script src="/static/js/modules/alerts.js"></script>
     <script src="/static/js/modules/misp.js"></script>
     <script src="/static/js/modules/assets.js"></script>
+    <script src="/static/js/modules/controls.js"></script>
     <script src="/static/js/modules/rooms.js"></script>
     <script src="/static/js/modules/dashboard.js"></script>
     <script src="/static/js/app.js"></script>

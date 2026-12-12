@@ -336,6 +336,31 @@ def send_room_message(room_id: str, payload: dict):
     }
 
 
+@router.get("/api/decisions")
+def list_decisions():
+    close_expired_cases()
+    overview = get_contingency_rooms_overview()
+    return {
+        "decisions": overview["decisions"],
+        "audit_logs": list(STATE.get("control_audit_logs", []))[:100],
+    }
+
+
+@router.post("/api/decisions")
+def execute_global_decision(payload: dict):
+    room_id = str(payload.get("room_id") or "").strip() if isinstance(payload, dict) else ""
+    ok, res_obj, msg = create_and_execute_decision(room_id, payload)
+    overview = get_contingency_rooms_overview()
+    return {
+        "success": ok,
+        "decision": res_obj.get("decision") if isinstance(res_obj, dict) else None,
+        "room": res_obj.get("room") if isinstance(res_obj, dict) else None,
+        "message": msg,
+        "rooms": overview["rooms"],
+        "decisions": overview["decisions"],
+    }
+
+
 @router.post("/api/rooms/{room_id}/decisions")
 def execute_room_decision(room_id: str, payload: dict):
     ok, res_obj, msg = create_and_execute_decision(room_id, payload)

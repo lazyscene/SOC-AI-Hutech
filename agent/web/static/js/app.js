@@ -30,6 +30,25 @@ async function refresh(opts = {}) {
         const roomCountBadge = document.getElementById('btn-room-count');
         if (roomCountBadge && roomCountBadge.innerText !== String(cachedRoomsData.length)) roomCountBadge.innerText = cachedRoomsData.length;
 
+        const activeControlsCnt = (cachedTacticalDecisions || []).filter(d => d.status === 'ACTIVE').length;
+        const pendingControlsCnt = (cachedTacticalDecisions || []).filter(d => d.status === 'ACTIVE' && d.pending_revert_proposal).length;
+        const controlsCountBadge = document.getElementById('btn-controls-count');
+        if (controlsCountBadge) {
+            const nextTxt = pendingControlsCnt > 0 ? `${pendingControlsCnt} chờ` : String(activeControlsCnt);
+            const nextCls = pendingControlsCnt > 0
+                ? 'sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/45'
+                : 'sidebar-badge px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25';
+            if (controlsCountBadge.innerText !== nextTxt) controlsCountBadge.innerText = nextTxt;
+            if (controlsCountBadge.className !== nextCls) controlsCountBadge.className = nextCls;
+        }
+        const dashPendingPill = document.getElementById('dash-controls-pending-pill');
+        if (dashPendingPill) {
+            dashPendingPill.classList.toggle('hidden', pendingControlsCnt === 0);
+            if (pendingControlsCnt > 0) {
+                dashPendingPill.textContent = `${pendingControlsCnt} chờ duyệt`;
+            }
+        }
+
         try {
             if (activeView === 'dashboard') {
                 renderDashboardWave(data);
@@ -38,6 +57,8 @@ async function refresh(opts = {}) {
                 renderCasesFromCache();
             } else if (activeView === 'alerts' && typeof renderAlertsFromCache === 'function') {
                 renderAlertsFromCache();
+            } else if (activeView === 'controls' && typeof renderControlsFromCache === 'function') {
+                renderControlsFromCache();
             } else if (activeView === 'assets') {
                 renderAssetsFromCache();
             } else if (activeView === 'rooms') {
@@ -65,7 +86,16 @@ async function refresh(opts = {}) {
             document.getElementById('app-sidebar')?.classList.add('sidebar-collapsed');
         }
         const savedSubTab = localStorage.getItem('soc_room_subtab');
-        if (savedSubTab) activeRoomSubTab = (savedSubTab === 'all') ? 'board' : savedSubTab;
+        if (savedSubTab === 'decisions') {
+            activeRoomSubTab = 'stream';
+            streamDecisionPanelOpen = true;
+        } else if (savedSubTab) {
+            activeRoomSubTab = (savedSubTab === 'all') ? 'board' : savedSubTab;
+        }
+        const savedControlsGroup = localStorage.getItem('soc_controls_group_mode');
+        if (savedControlsGroup && ['case', 'target', 'flat'].includes(savedControlsGroup)) {
+            controlsGroupMode = savedControlsGroup;
+        }
         const savedView = localStorage.getItem('soc_active_view');
         if (savedView && VIEW_META[savedView]) activeView = savedView;
     } catch (e) {}

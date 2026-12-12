@@ -487,13 +487,13 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
             self.assertIn("max-h-[90vh]", snippet)
             self.assertIn("overflow-y-auto", snippet)
 
-        rooms_js_path = os.path.join(AGENT_DIR, "web", "static", "js", "modules", "rooms.js")
+        rooms_js_path = os.path.join(AGENT_DIR, "web", "static", "js", "modules", "controls.js")
         with open(rooms_js_path, "r", encoding="utf-8") as fh:
-            rooms_js = fh.read()
+            controls_js = fh.read()
 
-        fn_start = rooms_js.index("function revertDecisionItem(")
-        fn_end = rooms_js.index("function closeRevertConfirmModal()", fn_start)
-        fn_body = rooms_js[fn_start:fn_end]
+        fn_start = controls_js.index("function revertDecisionItem(")
+        fn_end = controls_js.index("function closeRevertConfirmModal()", fn_start)
+        fn_body = controls_js[fn_start:fn_end]
 
         for required_js in (
             "max-h-40 overflow-y-auto",
@@ -503,6 +503,165 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
             "scrollTop = 0",
         ):
             self.assertIn(required_js, fn_body)
+
+    def test_global_decisions_api_create_without_room_and_flag_asset_guard(self):
+        try:
+            from web.routes import execute_global_decision, list_decisions
+        except ImportError:
+            fake_fastapi = types.ModuleType("fastapi")
+
+            class _FakeRouter:
+                def _dec(self, *args, **kwargs):
+                    return lambda fn: fn
+
+                get = post = patch = delete = _dec
+
+            fake_fastapi.APIRouter = _FakeRouter
+            fake_fastapi.Body = lambda default=None: default
+            fake_resp = types.ModuleType("fastapi.responses")
+            fake_resp.HTMLResponse = object
+            with patch.dict(sys.modules, {"fastapi": fake_fastapi, "fastapi.responses": fake_resp}):
+                from web.routes import execute_global_decision, list_decisions
+
+        # 1. Create global BLOCK_IP decision with room_id == "" and no attached room
+        ingested = ingest_alert_into_case(
+            {
+                "source": "pfSense / Suricata Syslog",
+                "rule_id": "100200",
+                "level": 10,
+                "title": "Standalone attacker scan",
+                "src_ip": "198.51.100.77",
+                "victim_ip": "192.168.214.10",
+            },
+            now_ts=1700000400.0,
+        )
+        unattached_cid = ingested["case"]["id"]
+
+        with patch("tools.firewall_tools.tool_block_firewall_ip", return_value="OK blocked"):
+            res = execute_global_decision(
+                {
+                    "room_id": "",
+                    "case_id": unattached_cid,
+                    "action_type": "BLOCK_IP",
+                    "target": "198.51.100.77",
+                    "reason": "Manual global block from Controls ledger",
+                    "ttl_seconds": 3600,
+                }
+            )
+        self.assertTrue(res["success"])
+        dec = res["decision"]
+        self.assertEqual(dec["room_id"], "")
+        self.assertEqual(dec["status"], "ACTIVE")
+        self.assertEqual(dec["source_case_id"], unattached_cid)
+        listed = list_decisions()
+        self.assertTrue(any(d["id"] == dec["id"] and d["room_id"] == "" for d in listed["decisions"]))
+
+        # 2. FLAG_ASSET without room_id remains rejected
+        res_flag = execute_global_decision(
+            {
+                "room_id": "",
+                "action_type": "FLAG_ASSET",
+                "target": "ASSET-0001",
+                "reason": "Missing room test",
+            }
+        )
+        self.assertFalse(res_flag["success"])
+        self.assertIn("Room", res_flag["message"])
+
+        # 3. If case_id is already attached to an open Room, empty room_id auto-associates cleanly
+        ingested_attached = ingest_alert_into_case(
+            {
+                "source": "pfSense / Suricata Syslog",
+                "rule_id": "100201",
+                "level": 11,
+                "title": "Room-linked attacker",
+                "src_ip": "198.51.100.88",
+                "victim_ip": "192.168.214.10",
+            },
+            now_ts=1700000450.0,
+        )
+        attached_cid = ingested_attached["case"]["id"]
+        from core.contingency_room import create_contingency_room
+
+        ok_r, room_obj, _ = create_contingency_room({"name": "Campaign Alpha", "case_ids": [attached_cid]})
+        self.assertTrue(ok_r)
+        with patch("tools.firewall_tools.tool_block_firewall_ip", return_value="OK blocked"):
+            res_auto = execute_global_decision(
+                {
+                    "room_id": "",
+                    "case_id": attached_cid,
+                    "action_type": "BLOCK_IP",
+                    "target": "198.51.100.88",
+                    "reason": "Auto associate room",
+                }
+            )
+        self.assertTrue(res_auto["success"])
+        self.assertEqual(res_auto["decision"]["room_id"], room_obj["id"])
+
+    def test_controls_view_and_room_3tab_and_fullbleed_ui_contracts(self):
+        try:
+            from web.routes import _render_index_html_with_asset_versions
+        except ImportError:
+            fake_fastapi = types.ModuleType("fastapi")
+
+            class _FakeRouter:
+                def _dec(self, *args, **kwargs):
+                    return lambda fn: fn
+
+                get = post = patch = delete = _dec
+
+            fake_fastapi.APIRouter = _FakeRouter
+            fake_fastapi.Body = lambda default=None: default
+            fake_resp = types.ModuleType("fastapi.responses")
+            fake_resp.HTMLResponse = object
+            with patch.dict(sys.modules, {"fastapi": fake_fastapi, "fastapi.responses": fake_resp}):
+                from web.routes import _render_index_html_with_asset_versions
+
+        html = _render_index_html_with_asset_versions()
+        for required_fragment in (
+            'id="btn-toggle-controls"',
+            'id="btn-controls-count"',
+            'id="app-main"',
+            'id="view-controls"',
+            'id="controls-panel"',
+            'id="controls-kpi-strip"',
+            'id="controls-split-view"',
+            'id="controls-queue-list"',
+            'id="controls-detail-canvas"',
+            'id="dec-room-id"',
+            'id="stream-decision-pane"',
+            '/static/js/modules/controls.js?v=',
+        ):
+            self.assertIn(required_fragment, html)
+
+        # Both Alerts and Controls panels share the full-bleed surface class
+        alert_panel_idx = html.index('id="alert-panel"')
+        self.assertIn("iris-fullbleed-surface", html[alert_panel_idx : alert_panel_idx + 120])
+        controls_panel_idx = html.index('id="controls-panel"')
+        self.assertIn("iris-fullbleed-surface", html[controls_panel_idx : controls_panel_idx + 120])
+
+        # Room Decisions subtab is removed (Rooms keeps 3 tabs + Stream Live Decisions)
+        self.assertNotIn('id="room-subtab-decisions"', html)
+        self.assertNotIn('id="room-sec-decisions"', html)
+
+        controls_js_path = os.path.join(AGENT_DIR, "web", "static", "js", "modules", "controls.js")
+        with open(controls_js_path, "r", encoding="utf-8") as fh:
+            controls_js = fh.read()
+        for symbol in (
+            "_buildControlGroups",
+            "openControlDecision",
+            "openControlsForRoom",
+            "openControlsForCase",
+            "onCreateDecisionRoomChange",
+        ):
+            self.assertIn(symbol, controls_js)
+
+        cases_js_path = os.path.join(AGENT_DIR, "web", "static", "js", "modules", "cases.js")
+        with open(cases_js_path, "r", encoding="utf-8") as fh:
+            cases_js = fh.read()
+        self.assertIn("d.control_cases", cases_js)
+        self.assertIn("d.source_case_id", cases_js)
+        self.assertIn("_renderCaseActiveControlsCard", cases_js)
 
 
 if __name__ == "__main__":

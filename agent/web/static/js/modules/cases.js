@@ -823,7 +823,11 @@ function renderCaseDetail(c, parentIncidents, force = false) {
     }
 
     const alerts = (c.incident_alerts || []).slice();
-    const matchingDecisions = (cachedTacticalDecisions || []).filter(d => d.case_id === c.id || (Array.isArray(d.linked_case_ids) && d.linked_case_ids.includes(c.id)));
+    const matchingDecisions = (cachedTacticalDecisions || []).filter(d =>
+        d.case_id === c.id
+        || d.source_case_id === c.id
+        || (Array.isArray(d.control_cases) && d.control_cases.includes(c.id))
+    );
     const attachedRooms = _getOpenRoomsForCase(c.id);
     const { matched: matchedAssets, extraIps } = _collectCaseAssets(c);
     const iocRows = _collectCaseIocs(c);
@@ -847,7 +851,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
         graph: c.attack_graph ? `${c.attack_graph.generated_at}:${c.attack_graph.generated_at_alert_count}` : '',
         rel: (c.related_case_ids || []).join(','),
         rooms: attachedRooms.map(r => `${r.id}:${r.name || ''}:${r.status || ''}`).join(','),
-        decCount: matchingDecisions.length,
+        decs: matchingDecisions.map(d => `${d.id}:${d.status}:${d.pending_revert_proposal ? 'P' : ''}`).join(','),
         assetCount: matchedAssets.length
     });
     if (!force && sig === lastCaseDetailRenderSignature) return;
@@ -903,7 +907,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
 
     let tabBodyHtml = '';
     if (activeCaseTab === 'summary') {
-        tabBodyHtml = _renderCaseSummaryTab(c, existingDraft);
+        tabBodyHtml = _renderCaseSummaryTab(c, existingDraft, matchingDecisions);
     } else if (activeCaseTab === 'alerts') {
         tabBodyHtml = _renderCaseAlertsTab(c, alerts);
     } else if (activeCaseTab === 'assets') {
@@ -1036,7 +1040,64 @@ function _renderSlmAnalysisHistoryCard(history) {
     `;
 }
 
-function _renderCaseSummaryTab(c, existingDraft) {
+function _renderCaseActiveControlsCard(caseId, matchingDecisions = []) {
+    const decs = (matchingDecisions || []).slice();
+    const pendCnt = decs.filter(d => d.status === 'ACTIVE' && d.pending_revert_proposal).length;
+    const actCnt = decs.filter(d => d.status === 'ACTIVE').length;
+
+    const bodyHtml = decs.length === 0
+        ? '<div class="text-xs text-muted-foreground">Chưa có Active Control nào gắn với Case này.</div>'
+        : `<div class="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">${decs.map(d => {
+            const meta = typeof _getDecisionStatusMeta === 'function'
+                ? _getDecisionStatusMeta(d)
+                : { badgeHtml: `<span class="font-mono text-[10px]">${escapeHtml(d.status || '')}</span>` };
+            const titleTxt = typeof _formatDecisionShortTitle === 'function'
+                ? _formatDecisionShortTitle(d)
+                : `${d.action_type || ''} · ${d.target || ''}`;
+            const isOrigin = d.source_case_id === caseId || d.case_id === caseId;
+            return `
+                <button type="button" onclick="openControlDecision('${escapeHtml(d.id)}')" class="w-full text-left rounded-md border border-border bg-muted/25 hover:bg-muted/55 hover:border-cyan-500/45 px-2.5 py-2 transition flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1 space-y-0.5">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="font-mono text-[11px] font-bold text-amber-700 dark:text-amber-300">${escapeHtml(d.id)}</span>
+                            <span class="px-1.5 py-0.2 rounded text-[9px] font-mono border ${isOrigin ? 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border-cyan-500/25' : 'bg-muted text-muted-foreground border-border'}">${isOrigin ? 'gốc' : 'tham chiếu'}</span>
+                        </div>
+                        <div class="text-[11px] font-medium text-foreground truncate">${escapeHtml(titleTxt)}</div>
+                    </div>
+                    <div class="shrink-0 flex items-center gap-1">
+                        ${meta.badgeHtml}
+                        ${renderIcon('arrow-up-right', 'w-3 h-3 text-muted-foreground')}
+                    </div>
+                </button>
+            `;
+        }).join('')}</div>`;
+
+    const summaryPill = pendCnt > 0
+        ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40">${pendCnt} chờ duyệt</span>`
+        : `<span class="text-[11px] font-mono text-muted-foreground">${actCnt} active / ${decs.length}</span>`;
+
+    const jumpAllBtn = decs.length > 0
+        ? `<button type="button" onclick="openControlsForCase('${escapeHtml(caseId)}')" class="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline"><span>Xem Controls</span>${renderIcon('external-link', 'w-3 h-3')}</button>`
+        : '';
+
+    return `
+        <div class="rounded-lg border ${pendCnt > 0 ? 'border-amber-500/45' : 'border-border'} bg-card p-4 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground inline-flex items-center gap-1.5">
+                    ${renderIcon('scale', 'w-3.5 h-3.5 text-amber-500')}
+                    <span>Active Controls &amp; Approvals</span>
+                </h3>
+                <div class="flex items-center gap-2">
+                    ${summaryPill}
+                    ${jumpAllBtn}
+                </div>
+            </div>
+            ${bodyHtml}
+        </div>
+    `;
+}
+
+function _renderCaseSummaryTab(c, existingDraft, matchingDecisions = []) {
     const draftText = existingDraft ? existingDraft.text : (c.analyst_note || '');
     const isDirty = Boolean(existingDraft?.dirty);
     const errText = existingDraft?.error || '';
@@ -1076,6 +1137,8 @@ function _renderCaseSummaryTab(c, existingDraft) {
             </div>
 
             <div class="lg:col-span-5 space-y-4">
+                ${matchingDecisions.length > 0 ? _renderCaseActiveControlsCard(c.id, matchingDecisions) : ''}
+
                 <div class="rounded-lg border border-border bg-card p-4 space-y-3">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground inline-flex items-center gap-1.5">
@@ -1098,6 +1161,8 @@ function _renderCaseSummaryTab(c, existingDraft) {
                     <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground border-b border-border/70 pb-2">Threat Intelligence Context</h3>
                     <div class="max-h-48 overflow-y-auto pr-1 text-xs font-mono text-foreground/90 whitespace-pre-wrap break-words">${escapeHtml(c.ti_summary || 'Chưa ghi nhận kết quả Threat Intelligence cho Case này.')}</div>
                 </div>
+
+                ${matchingDecisions.length === 0 ? _renderCaseActiveControlsCard(c.id, matchingDecisions) : ''}
 
                 ${escList ? `
                 <div class="rounded-lg border border-border bg-card p-4 space-y-2">
@@ -1395,7 +1460,7 @@ function _renderCaseTimelineTab(c, alerts, matchingDecisions) {
         const jumpHtml = ev.alertId
             ? `<button type="button" onclick="openAlertDetail('${escapeHtml(ev.alertId)}', { view: 'cases', caseId: '${escapeHtml(c.id)}', tab: 'timeline' })" class="text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline">Xem Alert</button>`
             : (ev.decisionId
-                ? `<button type="button" onclick="openDecisionInRoom('${escapeHtml(ev.decisionId)}', '${escapeHtml(ev.roomId)}', '${escapeHtml(c.id)}')" class="text-[11px] font-medium text-amber-600 dark:text-amber-300 hover:underline">Xem trong Room</button>`
+                ? `<button type="button" onclick="openControlDecision('${escapeHtml(ev.decisionId)}')" class="text-[11px] font-medium text-amber-600 dark:text-amber-300 hover:underline">Xem trong Controls</button>`
                 : '');
         return `
             <div class="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-xs">

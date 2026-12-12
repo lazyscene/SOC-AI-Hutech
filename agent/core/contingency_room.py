@@ -1973,7 +1973,7 @@ ROOM_ACTION_TOOLS_SCHEMA = [
             "description": (
                 "Tao DE XUAT dao nguoc (Revert Proposal) cho mot quyet dinh/Active Control dang ACTIVE "
                 "(ho tro DEC-xxxx, control_key nhu ENDPOINT_ISOLATION:002 hoac FILE_QUARANTINE:002:/path, hay IP/agent_id/file_path). "
-                "De an toan SOC, AI CHI duoc tao de xuat cho con nguoi xac nhan trong tab Decisions (vd: mo co lap hoac khoi phuc file), KHONG tu y mo khoa hay tu y khoi phuc file."
+                "De an toan SOC, AI CHI duoc tao de xuat cho con nguoi xac nhan trong trang Controls & Approvals hoac khung Live Decisions trong Stream (vd: mo co lap hoac khoi phuc file), KHONG tu y mo khoa hay tu y khoi phuc file."
             ),
             "parameters": {
                 "type": "object",
@@ -2168,7 +2168,7 @@ def _build_room_llm_messages(
         "2. Co quyen goi cac tool dieu tra (tool_check_ip_reputation, tool_check_ip_context, tool_check_file_hash, tool_query_misp_ioc, tool_lookup_mitre_attack, tool_decode_base64) khi can kiem tra them IOC.\n"
         "3. Khi kiem tra trang thai co lap Endpoint hoac chan IP, LUON doi chieu ca 'DECISIONS & ACTIVE CONTROLS TRONG ROOM' lan 'GLOBAL ACTIVE CONTROLS TOAN HE THONG' de xac dinh chinh xac: DEC-xxxx nao dang giu lenh, control_key, source_case_id (Case khoi phat) hay is_orphan=true (Nguon khong xac dinh), va danh sach control_cases bi anh huong.\n"
         "4. Khi SOC Commander yeu cau thuc thi hanh dong ung pho (chan IP, co lap endpoint, cach ly file, gan co compromised asset, dong case) hoac keo them Case -> goi tool_room_execute_decision / tool_room_attach_case.\n"
-        "5. QUY TAC AN TOAN DAO NGUOC (HUMAN CONFIRMATION GATE): Khi duoc yeu cau go co lap/go chan/khoi phuc file/dao nguoc Decision -> CHI goi tool_room_revert_decision de tao DE XUAT dao nguoc (pending_revert_proposal). TUYET DOI KHONG bo qua xac nhan con nguoi; hay bao ro ma DEC-xxxx, danh sach control_cases bi anh huong va nhac Commander bam Xac nhan trong tab Decisions.\n\n"
+        "5. QUY TAC AN TOAN DAO NGUOC (HUMAN CONFIRMATION GATE): Khi duoc yeu cau go co lap/go chan/khoi phuc file/dao nguoc Decision -> CHI goi tool_room_revert_decision de tao DE XUAT dao nguoc (pending_revert_proposal). TUYET DOI KHONG bo qua xac nhan con nguoi; hay bao ro ma DEC-xxxx, danh sach control_cases bi anh huong va nhac Commander bam Xac nhan trong trang Controls & Approvals (hoac Live Decisions trong Stream).\n\n"
         f"THONG TIN BOARD ROOM HIEN TAI:\n{json.dumps(board_brief, ensure_ascii=False)}\n\n"
         f"CASES TRONG ROOM:\n{json.dumps(in_room_cases_detail, ensure_ascii=False)}\n\n"
         f"CASES DANG MO KHAC CHUA VAO ROOM:\n{json.dumps(other_open_cases, ensure_ascii=False)}\n\n"
@@ -2664,7 +2664,7 @@ def _revert_decision_side_effect(
 
 
 def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[bool, Dict[str, Any], str]:
-    """Tạo và thực thi (idempotent theo control_key) một Active Control / Decision có nút đảo ngược trong Contingency Room."""
+    """Tạo và thực thi (idempotent theo control_key) một Active Control / Decision có nút đảo ngược (Room tùy chọn)."""
     if not isinstance(payload, dict):
         return False, {}, "Dữ liệu quyết định không hợp lệ."
 
@@ -2672,6 +2672,7 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
     if action_type not in VALID_DECISION_TYPES:
         return False, {}, f"Loại quyết định '{action_type}' không hợp lệ. Chỉ hỗ trợ: {', '.join(sorted(VALID_DECISION_TYPES))}."
 
+    clean_room_id = str(room_id or "").strip()
     target = str(payload.get("target") or "").strip()
     case_id = str(payload.get("case_id") or "").strip()
     reason = str(payload.get("reason") or "").strip() or "Quyết định tác chiến từ SOC Commander"
@@ -2681,9 +2682,13 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
 
     with _CASE_LOCK:
         ensure_default_rooms()
-        room = _get_room_by_id(room_id)
-        if not room:
-            return False, {}, f"Không tìm thấy phòng tác chiến {room_id}."
+        room: Optional[Dict[str, Any]] = None
+        if clean_room_id:
+            room = _get_room_by_id(clean_room_id)
+            if not room:
+                return False, {}, f"Không tìm thấy phòng tác chiến {clean_room_id}."
+        elif case_id:
+            room = _find_room_for_case(case_id)
 
         if not target and action_type == "CLOSE_CASE" and case_id:
             target = case_id
@@ -2703,7 +2708,7 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
             None,
         )
         if existing_active and existing_active.get("action_type") == action_type:
-            if not existing_active.get("room_id"):
+            if room and not existing_active.get("room_id"):
                 existing_active["room_id"] = room["id"]
             if case_id and not existing_active.get("source_case_id"):
                 existing_active["source_case_id"] = case_id
@@ -2721,7 +2726,7 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
                 existing_active["expires_at"] = None
                 existing_active.pop("ttl_proposal_handled_exp_ts", None)
             _refresh_decision_control_cases_locked(existing_active, extra_case_ids=[case_id] if case_id else None)
-            if case_id and case_id not in room.setdefault("case_ids", []) and get_case_by_id(case_id):
+            if room and case_id and case_id not in room.setdefault("case_ids", []) and get_case_by_id(case_id):
                 room["case_ids"].append(case_id)
             _record_control_audit(
                 "CONTROL_EXTENDED",
@@ -2734,7 +2739,7 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
             save_persistent_state()
             return (
                 True,
-                {"decision": dict(existing_active), "room": _enrich_single_room_locked(room)},
+                {"decision": dict(existing_active), "room": _enrich_single_room_locked(room) if room else None},
                 f"Active Control {existing_active['id']} ({ckey}) đang có hiệu lực — đã idempotent gia hạn TTL và liên kết Case.",
             )
 
@@ -2757,7 +2762,7 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
         dec = {
             "id": dec_id,
             "control_key": ckey,
-            "room_id": room["id"],
+            "room_id": room["id"] if room else "",
             "case_id": case_id,
             "source_case_id": case_id,
             "control_cases": [case_id] if case_id else [],
@@ -2783,7 +2788,7 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
             "reverted_at_ts": None,
         }
 
-        if case_id and case_id not in room.setdefault("case_ids", []) and get_case_by_id(case_id):
+        if room and case_id and case_id not in room.setdefault("case_ids", []) and get_case_by_id(case_id):
             room["case_ids"].append(case_id)
 
         _refresh_decision_control_cases_locked(dec)
@@ -2797,18 +2802,24 @@ def create_and_execute_decision(room_id: str, payload: Dict[str, Any]) -> Tuple[
             now_ts=ts,
         )
 
-        _append_room_message(
-            room,
-            sender="SOC System",
-            role="SYSTEM",
-            text=f"⚖️ [DECISION] Đã thực thi {dec_id} ({ckey}): {dec['title']} (Mục tiêu: {target}) — Có thể đảo ngược.",
-            case_id=case_id,
-            decision_id=dec_id,
-            now_ts=ts,
-        )
+        if room:
+            _append_room_message(
+                room,
+                sender="SOC System",
+                role="SYSTEM",
+                text=f"⚖️ [DECISION] Đã thực thi {dec_id} ({ckey}): {dec['title']} (Mục tiêu: {target}) — Có thể đảo ngược.",
+                case_id=case_id,
+                decision_id=dec_id,
+                now_ts=ts,
+            )
         save_persistent_state()
-        log_event("ACTION", f"⚖️ [{room['id']}] Thực thi quyết định {dec_id}: {dec['title']}")
-        return True, {"decision": dict(dec), "room": _enrich_single_room_locked(room)}, f"Đã thực thi quyết định {dec_id}."
+        room_tag = room["id"] if room else "GLOBAL"
+        log_event("ACTION", f"⚖️ [{room_tag}] Thực thi quyết định {dec_id}: {dec['title']}")
+        return (
+            True,
+            {"decision": dict(dec), "room": _enrich_single_room_locked(room) if room else None},
+            f"Đã thực thi quyết định {dec_id}.",
+        )
 
 
 def propose_revert_decision(
@@ -2862,7 +2873,7 @@ def propose_revert_decision(
                 role="SYSTEM",
                 text=(
                     f"⏳ [REVERT PROPOSAL] {proposed_by} đề xuất đảo ngược {dec['id']} ({dec.get('control_key')}). "
-                    f"Ảnh hưởng tới: {impacted_str}. Cần người vận hành xác nhận thủ công trong tab Decisions."
+                    f"Ảnh hưởng tới: {impacted_str}. Cần người vận hành xác nhận thủ công trong Controls & Approvals (hoặc Live Decisions)."
                 ),
                 case_id=dec.get("source_case_id") or dec.get("case_id", ""),
                 decision_id=dec["id"],
@@ -2876,7 +2887,7 @@ def propose_revert_decision(
             (
                 f"[CHỜ PHÊ DUYỆT CON NGƯỜI] Đã tạo đề xuất đảo ngược {dec['id']} ({dec.get('control_key')}). "
                 f"Origin: {dec.get('source_label', 'Unknown')}. Cases ảnh hưởng: {impacted_str}. "
-                "Vui lòng xác nhận thủ công tại Contingency Room -> Tab Decisions."
+                "Vui lòng xác nhận thủ công tại trang Controls & Approvals (hoặc Live Decisions trong Stream)."
             ),
         )
 

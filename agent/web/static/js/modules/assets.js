@@ -102,7 +102,7 @@ function renderAssetsFromCache(force = false) {
                 : (ac.is_orphan
                     ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-mono text-[10px]">${renderIcon('triangle-alert', 'w-3 h-3')}<span>Nguồn không xác định</span></span>`
                     : '');
-            const decJumpBtn = `<button onclick="openDecisionInRoom('${escapeHtml(ac.decision_id)}', '${escapeHtml(ac.room_id || '')}', '${escapeHtml(ac.source_case_id || '')}')" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/35 font-mono text-[10px] font-semibold transition">${renderIcon('link-2', 'w-3 h-3')}<span>Xem Decision (${escapeHtml(ac.decision_id)}) trong Room</span></button>`;
+            const decJumpBtn = `<button onclick="openControlDecision('${escapeHtml(ac.decision_id)}')" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/35 font-mono text-[10px] font-semibold transition">${renderIcon('link-2', 'w-3 h-3')}<span>Xem Control (${escapeHtml(ac.decision_id)})</span></button>`;
             activeControlLinksHtml = `<div class="flex flex-wrap items-center gap-1 mt-1">${originLink}${decJumpBtn}</div>`;
         }
 
@@ -123,7 +123,7 @@ function renderAssetsFromCache(force = false) {
         if (qControls.length > 0) {
             const qButtons = qControls.map(q => {
                 const fname = (q.file_path || '').replace(/\\/g, '/').split('/').pop() || q.file_path;
-                return `<button onclick="openDecisionInRoom('${escapeHtml(q.decision_id)}', '${escapeHtml(q.room_id || '')}', '${escapeHtml(q.source_case_id || '')}')" title="${escapeHtml(q.file_path)}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-700 dark:text-purple-300 border border-purple-500/35 font-mono text-[10px] font-semibold transition">${renderIcon('file-lock-2', 'w-3 h-3')}<span>Cách ly: ${escapeHtml(fname)} (${escapeHtml(q.decision_id)})</span></button>`;
+                return `<button onclick="openControlDecision('${escapeHtml(q.decision_id)}')" title="${escapeHtml(q.file_path)}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-700 dark:text-purple-300 border border-purple-500/35 font-mono text-[10px] font-semibold transition">${renderIcon('file-lock-2', 'w-3 h-3')}<span>Cách ly: ${escapeHtml(fname)} (${escapeHtml(q.decision_id)})</span></button>`;
             }).join('');
             quarantinedChipsHtml = `<div class="flex flex-wrap items-center gap-1 mt-1">${qButtons}</div>`;
         }
