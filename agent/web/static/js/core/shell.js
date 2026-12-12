@@ -56,6 +56,12 @@ function switchView(viewName, opts = {}) {
         roomsViewMode = 'list';
         isEditingRoomName = false;
     }
+    if (viewName === 'controls' && !opts.preserveDetail) {
+        if (typeof resetControlsFilters === 'function') {
+            resetControlsFilters({ skipRender: true });
+        }
+        controlsSelectedDecisionId = '';
+    }
 
     const mainEl = document.getElementById('app-main');
     const isFullBleed = Boolean(VIEW_META[viewName]?.fullBleed);

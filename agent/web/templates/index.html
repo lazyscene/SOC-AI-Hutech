@@ -818,6 +818,7 @@
                                     <span>Controls &amp; Approvals</span>
                                 </h2>
                                 <span id="controls-summary-meta" class="text-[11px] font-mono text-muted-foreground">0 active · 0 chờ duyệt · 0 reverted</span>
+                                <div id="controls-active-scope-bar" class="hidden flex flex-wrap items-center gap-1.5"></div>
                             </div>
 
                             <div class="flex flex-wrap items-center gap-2">
@@ -882,9 +883,9 @@
                                 <select id="controls-filter-case" onchange="onControlsFilterChange()" class="iris-input px-2.5 py-1.5 text-xs font-mono max-w-[165px]">
                                     <option value="">Tất cả Case</option>
                                 </select>
-                                <button id="btn-controls-reset-filters" type="button" onclick="resetControlsFilters()" class="hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs text-muted-foreground hover:text-foreground transition">
+                                <button id="btn-controls-reset-filters" type="button" onclick="resetControlsFilters()" class="hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-xs font-semibold text-amber-700 dark:text-amber-300 transition">
                                     <i data-lucide="x" class="h-3 w-3"></i>
-                                    <span>Đặt lại</span>
+                                    <span>Bỏ lọc · Xem tất cả</span>
                                 </button>
                             </div>
                         </div>

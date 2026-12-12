@@ -1102,7 +1102,7 @@ function openControlDecision(decisionId, opts = {}) {
 
     lastControlsRenderSignature = '';
     lastControlsDetailSignature = '';
-    switchView('controls');
+    switchView('controls', { preserveDetail: true });
     renderControlsFromCache(true);
 
     setTimeout(() => {
@@ -1124,13 +1124,15 @@ function openControlsForRoom(roomId) {
     if (searchEl) searchEl.value = '';
     const actEl = document.getElementById('controls-filter-action');
     if (actEl) actEl.value = '';
+    const roomEl = document.getElementById('controls-filter-room');
+    if (roomEl) roomEl.value = controlsFilterRoom;
     const caseEl = document.getElementById('controls-filter-case');
     if (caseEl) caseEl.value = '';
 
     lastControlsRenderSignature = '';
     lastControlsDetailSignature = '';
     lastControlsFilterOptionsSignature = '';
-    switchView('controls');
+    switchView('controls', { preserveDetail: true });
     renderControlsFromCache(true);
 }
 
@@ -1147,6 +1149,8 @@ function openControlsForCase(caseId) {
     if (actEl) actEl.value = '';
     const roomEl = document.getElementById('controls-filter-room');
     if (roomEl) roomEl.value = '';
+    const caseEl = document.getElementById('controls-filter-case');
+    if (caseEl) caseEl.value = controlsFilterCase;
 
     if (caseId) {
         controlsGroupToggles[caseId] = true;
@@ -1155,7 +1159,7 @@ function openControlsForCase(caseId) {
     lastControlsRenderSignature = '';
     lastControlsDetailSignature = '';
     lastControlsFilterOptionsSignature = '';
-    switchView('controls');
+    switchView('controls', { preserveDetail: true });
     renderControlsFromCache(true);
 }
 
@@ -1207,7 +1211,12 @@ function toggleAllControlGroups() {
 }
 
 function setControlsStatusFilter(st) {
-    controlsFilterStatus = st || 'ALL';
+    const nextStatus = st || 'ALL';
+    if (nextStatus === 'ALL' && controlsFilterStatus === 'ALL' && (controlsFilterRoom || controlsFilterCase || controlsFilterAction || controlsSearch)) {
+        resetControlsFilters();
+        return;
+    }
+    controlsFilterStatus = nextStatus;
     lastControlsRenderSignature = '';
     renderControlsFromCache(true);
 }
@@ -1248,7 +1257,7 @@ function clearControlsSearch() {
     renderControlsFromCache(true);
 }
 
-function resetControlsFilters() {
+function resetControlsFilters(opts = {}) {
     controlsFilterStatus = 'ALL';
     controlsFilterAction = '';
     controlsFilterRoom = '';
@@ -1263,7 +1272,10 @@ function resetControlsFilters() {
     const caseEl = document.getElementById('controls-filter-case');
     if (caseEl) caseEl.value = '';
     lastControlsRenderSignature = '';
-    renderControlsFromCache(true);
+    lastControlsDetailSignature = '';
+    if (!opts.skipRender) {
+        renderControlsFromCache(true);
+    }
 }
 
 function selectControlDecision(decisionId) {
@@ -1366,31 +1378,32 @@ function _syncControlsFilterDropdowns(allDecs) {
         cases: Array.from(decCaseIds).sort(),
         allCasesLen: cases.length,
     });
-    if (optSig === lastControlsFilterOptionsSignature) return;
-    lastControlsFilterOptionsSignature = optSig;
-
     const roomSel = document.getElementById('controls-filter-room');
-    if (roomSel) {
-        roomSel.innerHTML = [
-            '<option value="">Tất cả phạm vi</option>',
-            '<option value="__UNATTACHED__">Chưa gắn Room / Global</option>',
-            '<option value="__ORPHAN__">Chỉ Orphan Control</option>',
-            ...rooms.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.id)} · ${escapeHtml(r.name || r.id)}</option>`),
-        ].join('');
-        roomSel.value = controlsFilterRoom;
-    }
-
     const caseSel = document.getElementById('controls-filter-case');
-    if (caseSel) {
-        const sortedCaseIds = Array.from(decCaseIds).sort().reverse();
-        caseSel.innerHTML = '<option value="">Tất cả Case</option>'
-            + sortedCaseIds.map(cid => `<option value="${escapeHtml(cid)}">${escapeHtml(cid)}</option>`).join('');
-        if (controlsFilterCase && !sortedCaseIds.includes(controlsFilterCase)) {
-            const optExtra = `<option value="${escapeHtml(controlsFilterCase)}">${escapeHtml(controlsFilterCase)}</option>`;
-            caseSel.innerHTML += optExtra;
+    if (optSig !== lastControlsFilterOptionsSignature) {
+        lastControlsFilterOptionsSignature = optSig;
+        if (roomSel) {
+            roomSel.innerHTML = [
+                '<option value="">Tất cả phạm vi</option>',
+                '<option value="__UNATTACHED__">Chưa gắn Room / Global</option>',
+                '<option value="__ORPHAN__">Chỉ Orphan Control</option>',
+                ...rooms.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.id)} · ${escapeHtml(r.name || r.id)}</option>`),
+            ].join('');
         }
-        caseSel.value = controlsFilterCase;
+        if (caseSel) {
+            const sortedCaseIds = Array.from(decCaseIds).sort().reverse();
+            caseSel.innerHTML = '<option value="">Tất cả Case</option>'
+                + sortedCaseIds.map(cid => `<option value="${escapeHtml(cid)}">${escapeHtml(cid)}</option>`).join('');
+            if (controlsFilterCase && !sortedCaseIds.includes(controlsFilterCase)) {
+                const optExtra = `<option value="${escapeHtml(controlsFilterCase)}">${escapeHtml(controlsFilterCase)}</option>`;
+                caseSel.innerHTML += optExtra;
+            }
+        }
     }
+    if (roomSel && roomSel.value !== controlsFilterRoom) roomSel.value = controlsFilterRoom;
+    if (caseSel && caseSel.value !== controlsFilterCase) caseSel.value = controlsFilterCase;
+    const actSel = document.getElementById('controls-filter-action');
+    if (actSel && actSel.value !== controlsFilterAction) actSel.value = controlsFilterAction;
 }
 
 function _renderControlQueueItemHtml(d, opts = {}) {
@@ -1487,12 +1500,42 @@ function renderControlsFromCache(force = false) {
         summaryMetaEl.textContent = `${activeCount} active · ${pendingCount} chờ duyệt · ${revertedCount} reverted`;
     }
 
-    // Search clear & reset buttons
+    // Search clear, reset & active scope bar
     document.getElementById('btn-controls-search-clear')?.classList.toggle('hidden', !controlsSearch);
     const hasAnyFilter = Boolean(
         controlsSearch || controlsFilterAction || controlsFilterRoom || controlsFilterCase || controlsFilterStatus !== 'ALL'
     );
     document.getElementById('btn-controls-reset-filters')?.classList.toggle('hidden', !hasAnyFilter);
+
+    const scopeBarEl = document.getElementById('controls-active-scope-bar');
+    if (scopeBarEl) {
+        const scopeLabels = [];
+        if (controlsFilterRoom) {
+            const roomLbl = controlsFilterRoom === '__UNATTACHED__'
+                ? 'Chưa gắn Room'
+                : (controlsFilterRoom === '__ORPHAN__' ? 'Orphan Control' : controlsFilterRoom);
+            scopeLabels.push(`Phạm vi: ${roomLbl}`);
+        }
+        if (controlsFilterCase) scopeLabels.push(`Case: ${controlsFilterCase}`);
+        if (controlsFilterAction) scopeLabels.push(`Loại: ${controlsFilterAction}`);
+
+        if (scopeLabels.length > 0) {
+            scopeBarEl.classList.remove('hidden');
+            scopeBarEl.innerHTML = `
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-500/35">
+                    ${renderIcon('sliders-horizontal', 'w-3 h-3')}
+                    <span>${escapeHtml(scopeLabels.join(' · '))}</span>
+                </span>
+                <button type="button" onclick="resetControlsFilters()" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 border border-amber-500/40 transition">
+                    ${renderIcon('x', 'w-3 h-3')}
+                    <span>Xem tất cả (${allDecs.length})</span>
+                </button>
+            `;
+        } else {
+            scopeBarEl.classList.add('hidden');
+            scopeBarEl.innerHTML = '';
+        }
+    }
 
     // 4-Tile Interactive KPI Strip
     const kpiStripEl = document.getElementById('controls-kpi-strip');
@@ -1552,14 +1595,26 @@ function renderControlsFromCache(force = false) {
         `).join('');
     }
 
-    // Status Filter Chips
+    // Status Filter Chips (reflect active Room/Case/Action/Search scope when filtered)
+    const scopedDecs = _filterDecisionsList(
+        allDecs,
+        'ALL',
+        controlsFilterCase,
+        controlsSearch,
+        controlsFilterAction,
+        controlsFilterRoom
+    );
+    const scopedActive = scopedDecs.filter(d => d.status === 'ACTIVE').length;
+    const scopedPending = scopedDecs.filter(d => d.status === 'ACTIVE' && d.pending_revert_proposal).length;
+    const scopedReverted = scopedDecs.filter(d => d.status === 'REVERTED').length;
+
     const statusChipsEl = document.getElementById('controls-status-chips');
     if (statusChipsEl) {
         statusChipsEl.innerHTML = [
-            { id: 'ALL', label: `Tất cả (${allDecs.length})` },
-            { id: 'PENDING', label: `Chờ duyệt (${pendingCount})` },
-            { id: 'ACTIVE', label: `Active (${activeCount})` },
-            { id: 'REVERTED', label: `Reverted (${revertedCount})` },
+            { id: 'ALL', label: `Tất cả (${scopedDecs.length})` },
+            { id: 'PENDING', label: `Chờ duyệt (${scopedPending})` },
+            { id: 'ACTIVE', label: `Active (${scopedActive})` },
+            { id: 'REVERTED', label: `Reverted (${scopedReverted})` },
         ].map(ch => `
             <button type="button" onclick="setControlsStatusFilter('${ch.id}')" class="iris-lane-chip ${controlsFilterStatus === ch.id ? 'active' : ''}">
                 ${escapeHtml(ch.label)}

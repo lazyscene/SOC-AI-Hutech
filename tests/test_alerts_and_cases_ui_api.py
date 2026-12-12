@@ -625,6 +625,7 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
             'id="view-controls"',
             'id="controls-panel"',
             'id="controls-kpi-strip"',
+            'id="controls-active-scope-bar"',
             'id="controls-split-view"',
             'id="controls-queue-list"',
             'id="controls-detail-canvas"',
@@ -653,8 +654,16 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
             "openControlsForRoom",
             "openControlsForCase",
             "onCreateDecisionRoomChange",
+            "resetControlsFilters",
+            "switchView('controls', { preserveDetail: true })",
         ):
             self.assertIn(symbol, controls_js)
+
+        shell_js_path = os.path.join(AGENT_DIR, "web", "static", "js", "core", "shell.js")
+        with open(shell_js_path, "r", encoding="utf-8") as fh:
+            shell_js = fh.read()
+        self.assertIn("if (viewName === 'controls' && !opts.preserveDetail)", shell_js)
+        self.assertIn("resetControlsFilters({ skipRender: true })", shell_js)
 
         cases_js_path = os.path.join(AGENT_DIR, "web", "static", "js", "modules", "cases.js")
         with open(cases_js_path, "r", encoding="utf-8") as fh:
