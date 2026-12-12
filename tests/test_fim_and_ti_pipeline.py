@@ -2298,6 +2298,182 @@ class TestCaseManagement(unittest.TestCase):
             self.assertEqual(res_enc.src_ip, "unknown")
             self.assertIsNone(enc_cmd_alert["full_log"])
 
+    def test_dispatch_wazuh_ar_retry_and_fail_closed(self):
+        """dispatch_wazuh_ar retry 1 lần khi timeout tạm thời và trả False thật khi thất bại / 1707 / thiếu token."""
+        import requests as req_lib
+        from tools.wazuh_tools import dispatch_wazuh_ar
+
+        # 1. Thiếu JWT token -> False (không fail-open)
+        with patch("tools.wazuh_tools.get_wazuh_jwt_token", return_value=None), \
+             patch("tools.wazuh_tools.time.sleep"):
+            ok_tok, msg_tok = dispatch_wazuh_ar("003", "!quarantine-file", ["quarantine", r"C:\Users\victim2\Desktop\nc.exe"])
+        self.assertFalse(ok_tok)
+        self.assertIn("Không xác thực được", msg_tok)
+
+        # 2. Timeout lần 1, HTTP 200 lần 2 -> True
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {"error": 0, "data": {"total_affected_items": 1, "failed_items": []}}
+        with patch.dict(os.environ, {"SOC_WAZUH_AR_RETRIES": "1", "SOC_WAZUH_AR_RETRY_DELAY_SEC": "0"}), \
+             patch("tools.wazuh_tools.get_wazuh_jwt_token", return_value="jwt-ok"), \
+             patch("tools.wazuh_tools.requests.put", side_effect=[req_lib.Timeout("Read timed out"), ok_resp]) as mock_put, \
+             patch("tools.wazuh_tools.time.sleep"):
+            ok_retry, msg_retry = dispatch_wazuh_ar("003", "!kill-process", ["kill", "nc.exe"])
+        self.assertTrue(ok_retry)
+        self.assertEqual(mock_put.call_count, 2)
+        self.assertIn("đã gửi thực thi", msg_retry)
+
+        # 3. Timeout cả 2 lần -> False
+        with patch.dict(os.environ, {"SOC_WAZUH_AR_RETRIES": "1", "SOC_WAZUH_AR_RETRY_DELAY_SEC": "0"}), \
+             patch("tools.wazuh_tools.get_wazuh_jwt_token", return_value="jwt-ok"), \
+             patch("tools.wazuh_tools.requests.put", side_effect=req_lib.Timeout("Read timed out")) as mock_put:
+            ok_to, msg_to = dispatch_wazuh_ar("003", "!quarantine-file", ["quarantine", r"C:\Users\victim2\Desktop\nc.exe"])
+        self.assertFalse(ok_to)
+        self.assertEqual(mock_put.call_count, 2)
+        self.assertIn("Timeout/Kết nối", msg_to)
+
+        # 4. Agent disconnected (1707) -> False ngay, không retry
+        resp_1707 = MagicMock(status_code=400)
+        resp_1707.json.return_value = {"error": 1, "data": {"total_affected_items": 0, "failed_items": [{"error": {"code": 1707}}]}}
+        with patch.dict(os.environ, {"SOC_WAZUH_AR_RETRIES": "1", "SOC_WAZUH_AR_RETRY_DELAY_SEC": "0"}), \
+             patch("tools.wazuh_tools.get_wazuh_jwt_token", return_value="jwt-ok"), \
+             patch("tools.wazuh_tools.requests.put", return_value=resp_1707) as mock_put:
+            ok_disc, msg_disc = dispatch_wazuh_ar("003", "!isolate-endpoint", ["temp-isolate", "192.168.45.17"])
+        self.assertFalse(ok_disc)
+        self.assertEqual(mock_put.call_count, 1)
+        self.assertIn("1707", msg_disc)
+
+    def test_phase1_fail_closed_and_honest_preventive_log_wording(self):
+        """Phase 1 không báo cách ly/kill giả khi API timeout và phân biệt log phòng ngừa .exe vs PID thật."""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        STATE["endpoint_containment"].clear()
+        STATE["reasoning_stream"].clear()
+
+        # 1. Toàn bộ lệnh AR fail -> executed=False, isolation_status=FAILED, log WARNING (không log ACTION)
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(False, "Lỗi Wazuh AR (Timeout/Kết nối): Read timed out")), \
+             patch("tools.wazuh_tools.time.sleep"):
+            res_fail = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=r"C:\Users\victim2\Desktop\nc.exe",
+                reason="Test API timeout",
+                case_id="CASE-9001",
+            )
+        self.assertFalse(res_fail["executed"])
+        self.assertFalse(res_fail["file_quarantined"])
+        self.assertIsNone(res_fail["quarantined_file"])
+        self.assertIsNone(res_fail["killed_process"])
+        self.assertEqual(res_fail["isolation_status"], "FAILED")
+        self.assertEqual(len(res_fail["failed_steps"]), 3)
+        self.assertEqual(STATE["endpoint_containment"]["003"]["quarantined_files"], [])
+        self.assertEqual(STATE["endpoint_containment"]["003"]["killed_processes"], [])
+        stream = list(STATE["reasoning_stream"])
+        self.assertTrue(any(e["type"] == "WARNING" and "CONTAIN FAILED" in e["message"] for e in stream))
+        self.assertFalse(any(e["type"] == "ACTION" for e in stream))
+
+        # 2. Thành công thả tĩnh nc.exe (không có PID) -> log 'kiểm tra/dừng phòng ngừa'
+        STATE["endpoint_containment"].clear()
+        STATE["reasoning_stream"].clear()
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(True, "OK")), \
+             patch("tools.wazuh_tools.time.sleep"):
+            res_static = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=r"C:\Users\victim2\Desktop\nc.exe",
+                reason="Static nc.exe drop",
+                case_id="CASE-9002",
+            )
+        self.assertTrue(res_static["executed"])
+        action_msgs_static = [e["message"] for e in STATE["reasoning_stream"] if e["type"] == "ACTION"]
+        self.assertTrue(any("kiểm tra/dừng phòng ngừa 'nc.exe'" in m for m in action_msgs_static))
+        self.assertFalse(any("dừng tiến trình 'nc.exe'" in m for m in action_msgs_static))
+
+        # 3. Thành công có PID thực thi -> log 'dừng tiến trình'
+        STATE["endpoint_containment"].clear()
+        STATE["reasoning_stream"].clear()
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(True, "OK")), \
+             patch("tools.wazuh_tools.time.sleep"):
+            res_pid = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=r"C:\Users\victim2\Downloads\beacon.exe",
+                process_name="beacon.exe",
+                process_id="4455",
+                reason="Active beacon",
+                case_id="CASE-9003",
+            )
+        self.assertTrue(res_pid["executed"])
+        action_msgs_pid = [e["message"] for e in STATE["reasoning_stream"] if e["type"] == "ACTION"]
+        self.assertTrue(any("dừng tiến trình '4455'" in m for m in action_msgs_pid))
+
+    def test_phase2_and_human_gate_fail_closed_when_ar_fails(self):
+        """Phase 2 release/keep_isolated và Human Gate revert không lật trạng thái giả khi Wazuh AR lỗi."""
+        from core.contingency_room import revert_tactical_decision
+        from tools.wazuh_tools import tool_wazuh_endpoint_response
+
+        reset_safety_rate_limits()
+        STATE["endpoint_containment"].clear()
+        STATE["tactical_decisions"].clear()
+        STATE["contingency_rooms"].clear()
+
+        STATE["endpoint_containment"]["003"] = {
+            "agent_id": "003",
+            "agent_name": "victim-windows-10",
+            "victim_ip": "192.168.45.17",
+            "phase": "PHASE_2_COMPLETED",
+            "isolation_status": "ISOLATED (LOCKED)",
+            "file_quarantined": True,
+            "quarantined_file": r"C:\Users\victim2\Downloads\nc.exe",
+            "quarantined_files": [r"C:\Users\victim2\Downloads\nc.exe"],
+            "killed_processes": [],
+        }
+        STATE["contingency_rooms"].append({"id": "ROOM-0001", "name": "Room 1", "messages": [], "case_ids": []})
+        STATE["tactical_decisions"].append({
+            "id": "DEC-9001",
+            "control_key": "ENDPOINT_ISOLATION:003",
+            "room_id": "ROOM-0001",
+            "case_id": "CASE-9001",
+            "source_case_id": "CASE-9001",
+            "action_type": "ISOLATE_ENDPOINT",
+            "target": "003",
+            "status": "ACTIVE",
+            "reversible": True,
+            "control_cases": ["CASE-9001"],
+            "audit_trail": [],
+        })
+
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(False, "Lỗi Wazuh AR (Timeout/Kết nối): Read timed out")):
+            rel_res = tool_wazuh_endpoint_response(
+                agent_id="003",
+                action="release_isolation",
+                reason="Test unisolate fail",
+                caller="commander",
+            )
+            self.assertTrue(rel_res.startswith("Lỗi Wazuh AR"))
+            self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "ISOLATED (LOCKED)")
+
+            keep_res = tool_wazuh_endpoint_response(
+                agent_id="003",
+                action="keep_isolated",
+                reason="Test keep fail",
+                caller="system",
+            )
+            self.assertTrue(keep_res.startswith("Lỗi Wazuh AR"))
+
+            ok_rev, dec_obj, rev_msg = revert_tactical_decision(
+                "DEC-9001",
+                reason="Human Gate unisolate attempt",
+                actor="SOC Commander",
+            )
+            self.assertFalse(ok_rev)
+            self.assertEqual(dec_obj, {})
+            self.assertEqual(STATE["tactical_decisions"][0]["status"], "ACTIVE")
+            self.assertIn("Lỗi Wazuh AR", rev_msg)
+            self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "ISOLATED (LOCKED)")
+
 
 if __name__ == "__main__":
     unittest.main()

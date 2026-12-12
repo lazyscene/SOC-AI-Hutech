@@ -163,9 +163,6 @@ namespace WazuhActiveResponse
                 catch { }
             }
 
-            foreach (string name in RuleNames)
-                RunNetsh(string.Format("advfirewall firewall delete rule name=\"{0}\"", name));
-
             int rc = 0;
             bool restoredPerProfile = false;
             var restoredSummary = new List<string>();
@@ -191,6 +188,10 @@ namespace WazuhActiveResponse
                 rc = RunNetsh("advfirewall set allprofiles firewallpolicy " + restorePolicy);
                 restoredSummary.Add("allprofiles=" + restorePolicy);
             }
+
+            // Delete temporary allow rules ONLY AFTER outbound policy is restored so TCP :1514 never drops mid-transition.
+            foreach (string name in RuleNames)
+                RunNetsh(string.Format("advfirewall firewall delete rule name=\"{0}\"", name));
 
             try { if (File.Exists(stateFile)) File.Delete(stateFile); } catch { }
 

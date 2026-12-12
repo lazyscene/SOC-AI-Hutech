@@ -66,6 +66,24 @@ def _get_phase1_kill_to_quarantine_delay() -> float:
     return val
 
 
+def _get_wazuh_ar_retries() -> int:
+    raw = os.getenv("SOC_WAZUH_AR_RETRIES", "1")
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    return max(0, min(3, val))
+
+
+def _get_wazuh_ar_retry_delay() -> float:
+    raw = os.getenv("SOC_WAZUH_AR_RETRY_DELAY_SEC", "1.5")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 1.5
+    return max(0.0, min(5.0, val))
+
+
 def validate_target_agent(agent_id: str) -> Tuple[bool, str]:
     """Kiểm tra agent_id hợp lệ và không nằm trong danh sách bảo vệ (như 000 wazuh-manager)."""
     return validate_safe_target_agent(agent_id)
@@ -104,7 +122,7 @@ def get_wazuh_jwt_token(force_refresh: bool = False) -> Optional[str]:
 def dispatch_wazuh_ar(agent_id: str, command: str, arguments: Optional[List[str]] = None) -> Tuple[bool, str]:
     """
     Gửi lệnh Active Response qua Wazuh REST API (:55000/active-response).
-    Xử lý graceful nếu Agent đang Disconnected (mã lỗi 1707) để giữ luồng SOAR 2 pha thông suốt.
+    Fail-closed trung thực: có retry ngắn cho lỗi mạng/5xx tạm thời, trả False khi thất bại thật hoặc 1707.
     """
     is_valid, agent_res = validate_target_agent(agent_id)
     if not is_valid:
@@ -116,8 +134,9 @@ def dispatch_wazuh_ar(agent_id: str, command: str, arguments: Optional[List[str]
 
     token = get_wazuh_jwt_token()
     if not token:
-        msg = f"Wazuh AR '{command}' đã xếp hàng ở tầng SOAR cho Agent {clean_agent} (Wazuh API tạm không khả dụng)."
-        return True, msg
+        msg = f"Lỗi Wazuh AR '{command}': Không xác thực được Wazuh API ({WAZUH_API_URL}) cho Agent {clean_agent}"
+        log_event("WARNING", msg)
+        return False, msg
 
     url = f"{WAZUH_API_URL}/active-response?agents_list={clean_agent}"
     headers = {
@@ -129,39 +148,73 @@ def dispatch_wazuh_ar(agent_id: str, command: str, arguments: Optional[List[str]
         "arguments": args_list,
     }
 
-    try:
-        resp = requests.put(url, headers=headers, json=payload, verify=False, timeout=10)
-        if resp.status_code == 401:
-            # Làm mới token nếu bị hết hạn sớm
-            token = get_wazuh_jwt_token(force_refresh=True)
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-                resp = requests.put(url, headers=headers, json=payload, verify=False, timeout=10)
+    max_retries = _get_wazuh_ar_retries()
+    retry_delay = _get_wazuh_ar_retry_delay()
+    transient_codes = (500, 502, 503, 504)
 
-        data = {}
+    for attempt in range(max_retries + 1):
         try:
-            data = resp.json()
-        except Exception:
-            pass
+            resp = requests.put(url, headers=headers, json=payload, verify=False, timeout=10)
+            if resp.status_code == 401:
+                # Làm mới token nếu bị hết hạn sớm
+                refreshed = get_wazuh_jwt_token(force_refresh=True)
+                if refreshed:
+                    headers["Authorization"] = f"Bearer {refreshed}"
+                    resp = requests.put(url, headers=headers, json=payload, verify=False, timeout=10)
 
-        affected = data.get("data", {}).get("total_affected_items", 0)
-        failed_items = data.get("data", {}).get("failed_items", [])
+            data = {}
+            try:
+                data = resp.json()
+            except Exception:
+                pass
 
-        if resp.status_code == 200 and (data.get("error") == 0 or affected > 0):
-            return True, f"Wazuh AR '{command}' đã thực thi trên Agent {clean_agent}"
+            affected = data.get("data", {}).get("total_affected_items", 0)
+            failed_items = data.get("data", {}).get("failed_items", [])
 
-        # Kiểm tra mã lỗi 1707 (Agent đang ngắt kết nối / tắt VM trong Lab)
-        for item in failed_items:
-            err_code = item.get("error", {}).get("code")
-            if err_code == 1707:
-                return True, f"Wazuh AR '{command}' đã xếp hàng trên Manager (:55000) cho Agent {clean_agent} (Agent hiện đang disconnected)"
+            if resp.status_code == 200 and (data.get("error") == 0 or affected > 0):
+                return True, f"Wazuh AR '{command}' đã gửi thực thi trên Agent {clean_agent}"
 
-        err_msg = data.get("message") or resp.text[:150]
-        log_event("WARNING", f"Wazuh AR '{command}' cho Agent {clean_agent} trả về HTTP {resp.status_code}: {err_msg}")
-        return False, f"Lỗi Wazuh AR '{command}' ({resp.status_code}): {err_msg}"
-    except Exception as e:
-        log_event("WARNING", f"Ngoại lệ khi gọi Wazuh AR '{command}' cho Agent {clean_agent}: {e}")
-        return True, f"Wazuh AR '{command}' đã xếp hàng ở tầng SOAR cho Agent {clean_agent} ({e})"
+            # Kiểm tra mã lỗi 1707 (Agent đang ngắt kết nối / tắt VM) -> Fail-closed
+            for item in failed_items:
+                err_code = item.get("error", {}).get("code")
+                if err_code == 1707:
+                    msg = f"Lỗi Wazuh AR '{command}' (1707): Agent {clean_agent} hiện đang ngắt kết nối (disconnected)"
+                    log_event("WARNING", msg)
+                    return False, msg
+
+            err_msg = data.get("message") or resp.text[:150]
+            if resp.status_code in transient_codes and attempt < max_retries:
+                log_event(
+                    "WARNING",
+                    f"Wazuh AR '{command}' cho Agent {clean_agent} trả về HTTP {resp.status_code} ({err_msg}) — thử lại lần {attempt + 1}/{max_retries}...",
+                )
+                if retry_delay > 0:
+                    time.sleep(retry_delay)
+                continue
+
+            msg = f"Lỗi Wazuh AR '{command}' ({resp.status_code}): {err_msg}"
+            log_event("WARNING", msg)
+            return False, msg
+        except (requests.Timeout, requests.ConnectionError) as e:
+            if attempt < max_retries:
+                log_event(
+                    "WARNING",
+                    f"Lỗi kết nối/timeout khi gọi Wazuh AR '{command}' cho Agent {clean_agent} ({e}) — thử lại lần {attempt + 1}/{max_retries}...",
+                )
+                if retry_delay > 0:
+                    time.sleep(retry_delay)
+                continue
+            msg = f"Lỗi Wazuh AR '{command}' (Timeout/Kết nối): {e}"
+            log_event("WARNING", msg)
+            return False, msg
+        except Exception as e:
+            msg = f"Lỗi Wazuh AR '{command}': {e}"
+            log_event("WARNING", msg)
+            return False, msg
+
+    msg = f"Lỗi Wazuh AR '{command}': Không thể gửi lệnh tới Agent {clean_agent}"
+    log_event("WARNING", msg)
+    return False, msg
 
 
 def _upsert_endpoint_action_badge(agent_id: str, summary_text: str):
@@ -233,7 +286,7 @@ def execute_phase1_fast_containment(
     # Bước 1.1: Dừng tiến trình độc hại trước khi cách ly file để tránh Windows giữ lock handle trên .exe đang chạy.
     # Ưu tiên mục tiêu tiến trình từ alert nếu KHÔNG thuộc nhóm bảo vệ; suy diễn tên file thực thi từ file_path
     # khi thiếu tiến trình hợp lệ hoặc tiến trình trên alert là tiến trình cha được bảo vệ (vd powershell.exe).
-    kill_targets: List[str] = []
+    kill_entries: List[Tuple[str, str]] = []
     clean_proc_name = str(process_name or "").strip()
     if clean_proc_name.lower() in _PROCESS_PLACEHOLDERS:
         clean_proc_name = ""
@@ -245,7 +298,7 @@ def execute_phase1_fast_containment(
     if not proc_is_protected and (clean_pid or clean_proc_name):
         alert_proc_target = clean_pid or clean_proc_name
         if alert_proc_target:
-            kill_targets.append(alert_proc_target)
+            kill_entries.append((alert_proc_target, "active_process"))
 
     if file_path and path_ok:
         base_name = path_res.replace("\\", "/").rsplit("/", 1)[-1].strip()
@@ -255,16 +308,19 @@ def execute_phase1_fast_containment(
                 and not proc_is_protected
                 and _normalize_process_basename(clean_proc_name) == _normalize_process_basename(base_name)
             )
-            if (not kill_targets or not same_unprotected_exec) and base_name.lower() not in {t.lower() for t in kill_targets}:
-                kill_targets.append(base_name)
+            if (not kill_entries or not same_unprotected_exec) and base_name.lower() not in {t.lower() for t, _ in kill_entries}:
+                kill_entries.append((base_name, "preventive_exec"))
 
-    killed_targets_ok: List[str] = []
-    for kt in kill_targets:
+    killed_targets_ok: List[Tuple[str, str]] = []
+    failed_steps: List[str] = []
+    for kt, kmode in kill_entries:
         ok_k, msg_k = dispatch_wazuh_ar(clean_agent, "!kill-process", ["kill", str(kt)])
         if ok_k:
-            killed_targets_ok.append(str(kt))
+            killed_targets_ok.append((str(kt), kmode))
+        else:
+            failed_steps.append(f"dừng tiến trình '{kt}' ({msg_k})")
         ar_logs.append(msg_k)
-    killed_target = killed_targets_ok[0] if killed_targets_ok else None
+    killed_target = killed_targets_ok[0][0] if killed_targets_ok else None
 
     if killed_targets_ok and file_path and path_ok:
         kill_delay = _get_phase1_kill_to_quarantine_delay()
@@ -278,6 +334,8 @@ def execute_phase1_fast_containment(
             file_quarantined = ok_q
             if ok_q:
                 quarantined_target = path_res
+            else:
+                failed_steps.append(f"cách ly file '{path_res}' ({msg_q})")
             ar_logs.append(msg_q)
         else:
             log_event("WARNING", path_res)
@@ -292,7 +350,22 @@ def execute_phase1_fast_containment(
         ar_logs.append(f"Agent {clean_agent} đã ở trạng thái ISOLATED (LOCKED) — bỏ qua temp-isolate.")
     else:
         ok_iso, msg_iso = dispatch_wazuh_ar(clean_agent, "!isolate-endpoint", ["temp-isolate", victim_ip or clean_agent])
+        if not ok_iso:
+            failed_steps.append(f"cô lập mạng tạm thời ({msg_iso})")
         ar_logs.append(msg_iso)
+
+    any_step_ok = bool(killed_targets_ok or file_quarantined or (ok_iso and not was_locked))
+    if was_locked:
+        new_iso_status = "ISOLATED (LOCKED)"
+    elif ok_iso:
+        new_iso_status = "TEMP_ISOLATED"
+    else:
+        prev_iso = str(existing.get("isolation_status") or "").strip()
+        new_iso_status = (
+            prev_iso
+            if (prev_iso and prev_iso.upper() not in ("FAILED", "NORMAL", "RESTORED / NORMAL"))
+            else "FAILED"
+        )
 
     now_ts = time.time()
     now_str = format_vn_time(now_ts)
@@ -301,7 +374,7 @@ def execute_phase1_fast_containment(
         q_files.append(quarantined_target)
 
     killed_procs = list(existing.get("killed_processes", []))
-    for kt_ok in killed_targets_ok:
+    for kt_ok, _ in killed_targets_ok:
         if kt_ok not in killed_procs:
             killed_procs.append(kt_ok)
 
@@ -309,8 +382,8 @@ def execute_phase1_fast_containment(
         "agent_id": clean_agent,
         "agent_name": agent_name,
         "victim_ip": victim_ip,
-        "phase": (existing.get("phase") or "PHASE_2_LOCKED") if was_locked else "PHASE_1_CONTAINED",
-        "isolation_status": "ISOLATED (LOCKED)" if was_locked else ("TEMP_ISOLATED" if ok_iso else "FAILED"),
+        "phase": (existing.get("phase") or "PHASE_2_LOCKED") if was_locked else ("PHASE_1_CONTAINED" if any_step_ok else (existing.get("phase") or "PHASE_1_FAILED")),
+        "isolation_status": new_iso_status,
         "file_quarantined": file_quarantined or existing.get("file_quarantined", False),
         "quarantined_file": quarantined_target or existing.get("quarantined_file"),
         "quarantined_files": q_files,
@@ -338,35 +411,72 @@ def execute_phase1_fast_containment(
             clean_agent,
             f"Agent {clean_agent}: Khóa cô lập mạng & Cách ly {containment_state.get('quarantined_file') or 'file'}",
         )
+    elif any_step_ok:
+        badge_parts = []
+        if file_quarantined:
+            badge_parts.append("Cách ly file")
+        if ok_iso:
+            badge_parts.append("Cô lập tạm thời")
+        elif killed_targets_ok:
+            badge_parts.append("Dừng tiến trình")
+        badge_summary = " & ".join(badge_parts) if badge_parts else "Phản ứng Endpoint"
+        _upsert_endpoint_action_badge(
+            clean_agent,
+            f"Agent {clean_agent}: {badge_summary} ({victim_ip})",
+        )
     else:
         _upsert_endpoint_action_badge(
             clean_agent,
-            f"Agent {clean_agent}: Cách ly file & Cô lập tạm thời ({victim_ip})",
+            f"Agent {clean_agent}: Lỗi phản ứng tự động ({victim_ip})",
         )
     save_persistent_state()
 
-    proc_display = ", ".join(kill_targets) if kill_targets else "N/A"
+    success_clauses: List[str] = []
+    if file_quarantined and quarantined_target:
+        success_clauses.append(f"đã gửi lệnh cách ly file '{quarantined_target}'")
+    elif file_path and not path_ok:
+        success_clauses.append(f"bỏ qua cách ly '{file_path}' (đường dẫn bảo vệ)")
+
+    for kt, kmode in killed_targets_ok:
+        if kmode == "preventive_exec":
+            success_clauses.append(f"đã gửi lệnh kiểm tra/dừng phòng ngừa '{kt}'")
+        else:
+            success_clauses.append(f"đã gửi lệnh dừng tiến trình '{kt}'")
+
     if was_locked:
+        success_clauses.append("GIỮ NGUYÊN KHÓA CÔ LẬP MẠNG (ISOLATED (LOCKED))")
+    elif ok_iso:
+        success_clauses.append("CÔ LẬP MẠNG TẠM THỜI qua Wazuh API (:55000)")
+
+    if failed_steps:
+        prefix = (
+            f"⚠️ [PHASE 1 - PARTIAL CONTAIN] Agent {clean_agent} ({victim_ip}): "
+            if (any_step_ok or was_locked)
+            else f"❌ [PHASE 1 - CONTAIN FAILED] Agent {clean_agent} ({victim_ip}): "
+        )
+        ok_part = ("Thành công: " + ", ".join(success_clauses) + " | ") if success_clauses else ""
+        fail_part = "Thất bại: " + "; ".join(failed_steps)
+        log_event("WARNING", prefix + ok_part + fail_part)
+    elif was_locked:
         log_event(
             "ACTION",
-            f"🔒 [PHASE 1 - FAST CONTAIN (LOCKED)] Agent {clean_agent} ({victim_ip}): Đã cách ly file '{file_path or 'N/A'}', "
-            f"dừng tiến trình '{proc_display}' & GIỮ NGUYÊN KHÓA CÔ LẬP MẠNG (ISOLATED (LOCKED)).",
+            f"🔒 [PHASE 1 - FAST CONTAIN (LOCKED)] Agent {clean_agent} ({victim_ip}): " + ", ".join(success_clauses) + ".",
         )
     else:
         log_event(
             "ACTION",
-            f"⚡ [PHASE 1 - FAST CONTAIN] Agent {clean_agent} ({victim_ip}): Đã cách ly file '{file_path or 'N/A'}', "
-            f"dừng tiến trình '{proc_display}' & CÔ LẬP MẠNG TẠM THỜI qua Wazuh API (:55000).",
+            f"⚡ [PHASE 1 - FAST CONTAIN] Agent {clean_agent} ({victim_ip}): " + ", ".join(success_clauses) + ".",
         )
 
     return {
-        "executed": True,
+        "executed": bool(any_step_ok or was_locked),
         "agent_id": clean_agent,
         "isolation_status": containment_state["isolation_status"],
         "was_already_locked": was_locked,
         "file_quarantined": containment_state["file_quarantined"],
         "quarantined_file": containment_state["quarantined_file"],
         "killed_process": containment_state["killed_process"],
+        "failed_steps": failed_steps,
         "details": ar_logs,
     }
 
@@ -550,6 +660,9 @@ def tool_wazuh_endpoint_response(
 
     if act == "release_isolation":
         ok_rel, msg_rel = dispatch_wazuh_ar(clean_agent, "!unisolate-endpoint", ["release-network", clean_agent])
+        if not ok_rel:
+            log_event("WARNING", f"Lỗi mở cô lập mạng Agent {clean_agent}: {msg_rel}")
+            return f"Lỗi Wazuh AR mở cô lập mạng cho Agent {clean_agent}: {msg_rel}"
         record["phase"] = "PHASE_2_COMPLETED"
         record["isolation_status"] = "UNISOLATED (FILE QUARANTINED)"
         record["reason"] = reason
@@ -575,6 +688,9 @@ def tool_wazuh_endpoint_response(
 
     if act == "keep_isolated":
         ok_keep, msg_keep = dispatch_wazuh_ar(clean_agent, "!isolate-endpoint", ["lock-isolation", clean_agent])
+        if not ok_keep:
+            log_event("WARNING", f"Lỗi khóa cô lập mạng Agent {clean_agent}: {msg_keep}")
+            return f"Lỗi Wazuh AR khóa cô lập mạng cho Agent {clean_agent}: {msg_keep}"
         record["phase"] = "PHASE_2_COMPLETED"
         record["isolation_status"] = "ISOLATED (LOCKED)"
         record["reason"] = reason

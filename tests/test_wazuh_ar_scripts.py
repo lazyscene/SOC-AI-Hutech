@@ -321,6 +321,30 @@ class TestWazuhActiveResponseScripts(unittest.TestCase):
         self.assertIn("ValidPolicyRegex", uniso_src)
         self.assertIn("firewallpolicy", uniso_src)
 
+        # Verify zero-gap firewall ordering in unisolate-endpoint.cs: restore policy BEFORE deleting allow rules
+        uniso_policy_idx = uniso_src.index("advfirewall set allprofiles firewallpolicy")
+        uniso_per_prof_idx = uniso_src.index("advfirewall set {0} firewallpolicy")
+        uniso_del_idx = uniso_src.index('advfirewall firewall delete rule name=')
+        self.assertLess(uniso_per_prof_idx, uniso_del_idx)
+        self.assertLess(uniso_policy_idx, uniso_del_idx)
+
+        # Verify zero-gap firewall ordering in isolate-endpoint.cs:
+        # 1) RestoreFirewallFromState restores policy BEFORE deleting allow rules
+        restore_start = iso_src.index("RestoreFirewallFromState(")
+        restore_end = iso_src.index("ExtractMode(", restore_start)
+        restore_fn = iso_src[restore_start:restore_end]
+        self.assertLess(
+            restore_fn.index("advfirewall set allprofiles firewallpolicy"),
+            restore_fn.index("advfirewall firewall delete rule name="),
+        )
+        # 2) Main updates allow rules in place via EnsureAllowRule without deleting before add
+        self.assertIn("EnsureAllowRule", iso_src)
+        self.assertIn('advfirewall firewall show rule name=', iso_src)
+        self.assertIn('advfirewall firewall set rule name=', iso_src)
+        main_src = iso_src[iso_src.index("public static int Main("):]
+        self.assertIn("EnsureAllowRule(", main_src)
+        self.assertNotIn("advfirewall firewall delete rule name=", main_src)
+
 
 if __name__ == "__main__":
     unittest.main()

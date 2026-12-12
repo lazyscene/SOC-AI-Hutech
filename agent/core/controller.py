@@ -1240,15 +1240,18 @@ def _execute_case_analysis_step(
                     if is_malicious_redrop
                     else "Mã độc đã thực thi và có nguy cơ lây lan mạng / C2"
                 )
-                tool_wazuh_endpoint_response(
-                    agent_id=clean_agent_id,
-                    action="keep_isolated",
-                    file_path=file_path or "",
-                    reason=keep_reason,
-                    case_id=case_obj["id"],
-                    caller="system",
+                res_p2 = str(
+                    tool_wazuh_endpoint_response(
+                        agent_id=clean_agent_id,
+                        action="keep_isolated",
+                        file_path=file_path or "",
+                        reason=keep_reason,
+                        case_id=case_obj["id"],
+                        caller="system",
+                    )
                 )
-                phase2_action_taken = "keep_isolated"
+                if not (res_p2.startswith("Lỗi") or res_p2.startswith("Từ chối")):
+                    phase2_action_taken = "keep_isolated"
             elif host_locked:
                 log_event(
                     "ACTION",
@@ -1256,15 +1259,28 @@ def _execute_case_analysis_step(
                 )
                 phase2_action_taken = "keep_isolated"
             else:
-                tool_wazuh_endpoint_response(
-                    agent_id=clean_agent_id,
-                    action="release_isolation",
-                    file_path=file_path or "",
-                    reason="Tệp độc hại chưa thực thi / không có hành vi lây lan -> Mở cô lập mạng, giữ cách ly file",
-                    case_id=case_obj["id"],
-                    caller="system",
+                phase1_iso_ok = (
+                    bool((phase1_info or {}).get("executed"))
+                    and str((phase1_info or {}).get("isolation_status") or "").upper() != "FAILED"
                 )
-                phase2_action_taken = "release_isolation"
+                if not phase1_iso_ok:
+                    log_event(
+                        "WARNING",
+                        f"⚠️ [PHASE 2] Bỏ qua release_isolation trên Agent {clean_agent_id} vì Phase 1 chưa cô lập thành công.",
+                    )
+                else:
+                    res_p2 = str(
+                        tool_wazuh_endpoint_response(
+                            agent_id=clean_agent_id,
+                            action="release_isolation",
+                            file_path=file_path or "",
+                            reason="Tệp độc hại chưa thực thi / không có hành vi lây lan -> Mở cô lập mạng, giữ cách ly file",
+                            case_id=case_obj["id"],
+                            caller="system",
+                        )
+                    )
+                    if not (res_p2.startswith("Lỗi") or res_p2.startswith("Từ chối")):
+                        phase2_action_taken = "release_isolation"
 
     if phase2_action_taken == "keep_isolated":
         target_ep = clean_agent_id if valid_agent else "endpoint"

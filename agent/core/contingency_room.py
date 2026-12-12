@@ -2504,7 +2504,7 @@ def _execute_decision_side_effect(
         from tools.wazuh_tools import tool_wazuh_endpoint_response
 
         res = str(tool_wazuh_endpoint_response(agent_id=clean_target, action="keep_isolated", reason=reason, case_id=case_id))
-        if res.startswith("Từ chối Wazuh AR"):
+        if res.startswith("Từ chối") or res.startswith("Lỗi"):
             return False, res, ""
         if case_id:
             c_obj = get_case_by_id(case_id)
@@ -2518,7 +2518,7 @@ def _execute_decision_side_effect(
         from tools.wazuh_tools import tool_wazuh_endpoint_response
 
         res = str(tool_wazuh_endpoint_response(agent_id=clean_target, action="release_isolation", reason=reason, case_id=case_id))
-        if res.startswith("Từ chối Wazuh AR"):
+        if res.startswith("Từ chối") or res.startswith("Lỗi"):
             return False, res, ""
         return True, res, f"Mở cô lập mạng Endpoint Agent {clean_target}"
 
@@ -2597,6 +2597,8 @@ def _revert_decision_side_effect(
                 case_id=case_id,
             )
         )
+        if res.startswith("Từ chối") or res.startswith("Lỗi"):
+            return False, res
         return True, res
 
     if action_type == "RELEASE_ENDPOINT":
@@ -2610,6 +2612,8 @@ def _revert_decision_side_effect(
                 case_id=case_id,
             )
         )
+        if res.startswith("Từ chối") or res.startswith("Lỗi"):
+            return False, res
         return True, res
 
     if action_type == "QUARANTINE_FILE":

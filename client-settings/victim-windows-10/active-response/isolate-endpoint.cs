@@ -126,6 +126,21 @@ namespace WazuhActiveResponse
             return RunNetshCapture(arguments, out ignored);
         }
 
+        private static int EnsureAllowRule(string ruleName, string addArgs, string setArgs)
+        {
+            string showOut;
+            int showRc = RunNetshCapture(string.Format("advfirewall firewall show rule name=\"{0}\"", ruleName), out showOut);
+            if (showRc == 0)
+            {
+                int setRc = RunNetsh(string.Format("advfirewall firewall set rule name=\"{0}\" new {1}", ruleName, setArgs));
+                if (setRc == 0)
+                {
+                    return 0;
+                }
+            }
+            return RunNetsh(string.Format("advfirewall firewall add rule name=\"{0}\" {1}", ruleName, addArgs));
+        }
+
         private static string SanitizePolicy(string rawPolicy)
         {
             string clean = (rawPolicy ?? "").Trim().ToLowerInvariant();
@@ -199,9 +214,6 @@ namespace WazuhActiveResponse
 
         private static void RestoreFirewallFromState(string stateFile, JavaScriptSerializer serializer)
         {
-            foreach (string name in RuleNames)
-                RunNetsh(string.Format("advfirewall firewall delete rule name=\"{0}\"", name));
-
             string fallbackPolicy = "blockinbound,allowoutbound";
             Dictionary<string, object> savedProfiles = null;
 
@@ -242,6 +254,10 @@ namespace WazuhActiveResponse
             {
                 RunNetsh("advfirewall set allprofiles firewallpolicy " + fallbackPolicy);
             }
+
+            // Delete allow rules AFTER restoring outbound policy so TCP :1514 stays uninterrupted.
+            foreach (string name in RuleNames)
+                RunNetsh(string.Format("advfirewall firewall delete rule name=\"{0}\"", name));
 
             try { if (File.Exists(stateFile)) File.Delete(stateFile); } catch { }
         }
@@ -319,16 +335,33 @@ namespace WazuhActiveResponse
                 File.WriteAllText(stateFile, serializer.Serialize(stateObj), new UTF8Encoding(false));
             }
 
-            // Idempotent reset of WazuhIso_* allow rules before locking default outbound policy
-            foreach (string name in RuleNames)
-                RunNetsh(string.Format("advfirewall firewall delete rule name=\"{0}\"", name));
-
+            // Create or update WazuhIso_* allow rules in place (no delete gap) before locking default outbound policy.
             int rc = 0;
-            rc |= RunNetsh(string.Format("advfirewall firewall add rule name=\"WazuhIso_Allow_Wazuh_Out\" dir=out action=allow protocol=TCP remoteip={0} remoteport=1514,1515 profile=any", mgrIp));
-            rc |= RunNetsh(string.Format("advfirewall firewall add rule name=\"WazuhIso_Allow_SSH_In\" dir=in action=allow protocol=TCP localport=22 remoteip={0} profile=any", mgrIp));
-            rc |= RunNetsh(string.Format("advfirewall firewall add rule name=\"WazuhIso_Allow_SSH_Out\" dir=out action=allow protocol=TCP localport=22 remoteip={0} profile=any", mgrIp));
-            rc |= RunNetsh("advfirewall firewall add rule name=\"WazuhIso_Allow_Loopback_In\" dir=in action=allow remoteip=127.0.0.1 profile=any");
-            rc |= RunNetsh("advfirewall firewall add rule name=\"WazuhIso_Allow_Loopback_Out\" dir=out action=allow remoteip=127.0.0.1 profile=any");
+            rc |= EnsureAllowRule(
+                "WazuhIso_Allow_Wazuh_Out",
+                string.Format("dir=out action=allow protocol=TCP remoteip={0} remoteport=1514,1515 profile=any", mgrIp),
+                string.Format("remoteip={0} enable=yes", mgrIp)
+            );
+            rc |= EnsureAllowRule(
+                "WazuhIso_Allow_SSH_In",
+                string.Format("dir=in action=allow protocol=TCP localport=22 remoteip={0} profile=any", mgrIp),
+                string.Format("remoteip={0} enable=yes", mgrIp)
+            );
+            rc |= EnsureAllowRule(
+                "WazuhIso_Allow_SSH_Out",
+                string.Format("dir=out action=allow protocol=TCP localport=22 remoteip={0} profile=any", mgrIp),
+                string.Format("remoteip={0} enable=yes", mgrIp)
+            );
+            rc |= EnsureAllowRule(
+                "WazuhIso_Allow_Loopback_In",
+                "dir=in action=allow remoteip=127.0.0.1 profile=any",
+                "remoteip=127.0.0.1 enable=yes"
+            );
+            rc |= EnsureAllowRule(
+                "WazuhIso_Allow_Loopback_Out",
+                "dir=out action=allow remoteip=127.0.0.1 profile=any",
+                "remoteip=127.0.0.1 enable=yes"
+            );
             rc |= RunNetsh("advfirewall set allprofiles state on");
             rc |= RunNetsh("advfirewall set allprofiles firewallpolicy blockinbound,blockoutbound");
 
