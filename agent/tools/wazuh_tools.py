@@ -27,6 +27,43 @@ _TOKEN_CACHE: Dict[str, Any] = {
 }
 JWT_CACHE_TTL_SECONDS = 800
 _EXECUTABLE_EXTENSIONS = (".exe", ".com", ".scr", ".bat", ".cmd", ".elf", ".out")
+_PROTECTED_PROCESS_BASENAMES = frozenset({
+    "system", "idle", "registry", "smss", "csrss", "wininit", "winlogon",
+    "services", "lsass", "lsaiso", "svchost", "sshd",
+    "wazuh-agent", "wazuh-agentd", "wazuh-execd", "ossec-agent", "ossec-agentd",
+    "explorer", "dwm", "conhost", "cmd", "powershell", "pwsh",
+    "taskhostw", "sihost", "runtimebroker", "spoolsv", "searchindexer",
+    "msmpeng", "audiodg", "fontdrvhost", "systemd", "init",
+})
+_PROCESS_PLACEHOLDERS = {"", "none", "null", "unknown", "n/a"}
+
+
+def _normalize_process_basename(proc: Optional[str]) -> str:
+    raw = str(proc or "").strip()
+    if raw.lower() in _PROCESS_PLACEHOLDERS:
+        return ""
+    base = raw.replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    return base
+
+
+def _is_protected_process_name(proc: Optional[str]) -> bool:
+    norm = _normalize_process_basename(proc)
+    return bool(norm) and norm in _PROTECTED_PROCESS_BASENAMES
+
+
+def _get_phase1_kill_to_quarantine_delay() -> float:
+    raw = os.getenv("SOC_PHASE1_KILL_TO_QUARANTINE_DELAY_SEC", "0.5")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0.5
+    if val < 0.0:
+        return 0.0
+    if val > 5.0:
+        return 5.0
+    return val
 
 
 def validate_target_agent(agent_id: str) -> Tuple[bool, str]:
@@ -193,18 +230,46 @@ def execute_phase1_fast_containment(
     if file_path:
         path_ok, path_res = validate_quarantine_path(file_path)
 
-    # Bước 1.1: Dừng tiến trình độc hại trước khi cách ly file để tránh Windows giữ lock handle trên .exe đang chạy
-    proc_target = process_id or process_name
-    if not proc_target and file_path and path_ok:
-        base_name = path_res.replace("\\", "/").rsplit("/", 1)[-1].strip()
-        if base_name.lower().endswith(_EXECUTABLE_EXTENSIONS):
-            proc_target = base_name
+    # Bước 1.1: Dừng tiến trình độc hại trước khi cách ly file để tránh Windows giữ lock handle trên .exe đang chạy.
+    # Ưu tiên mục tiêu tiến trình từ alert nếu KHÔNG thuộc nhóm bảo vệ; suy diễn tên file thực thi từ file_path
+    # khi thiếu tiến trình hợp lệ hoặc tiến trình trên alert là tiến trình cha được bảo vệ (vd powershell.exe).
+    kill_targets: List[str] = []
+    clean_proc_name = str(process_name or "").strip()
+    if clean_proc_name.lower() in _PROCESS_PLACEHOLDERS:
+        clean_proc_name = ""
+    clean_pid = str(process_id or "").strip()
+    if clean_pid.lower() in _PROCESS_PLACEHOLDERS:
+        clean_pid = ""
 
-    if proc_target:
-        ok_k, msg_k = dispatch_wazuh_ar(clean_agent, "!kill-process", ["kill", str(proc_target)])
+    proc_is_protected = bool(clean_proc_name and _is_protected_process_name(clean_proc_name))
+    if not proc_is_protected and (clean_pid or clean_proc_name):
+        alert_proc_target = clean_pid or clean_proc_name
+        if alert_proc_target:
+            kill_targets.append(alert_proc_target)
+
+    if file_path and path_ok:
+        base_name = path_res.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if base_name.lower().endswith(_EXECUTABLE_EXTENSIONS) and not _is_protected_process_name(base_name):
+            same_unprotected_exec = bool(
+                clean_proc_name
+                and not proc_is_protected
+                and _normalize_process_basename(clean_proc_name) == _normalize_process_basename(base_name)
+            )
+            if (not kill_targets or not same_unprotected_exec) and base_name.lower() not in {t.lower() for t in kill_targets}:
+                kill_targets.append(base_name)
+
+    killed_targets_ok: List[str] = []
+    for kt in kill_targets:
+        ok_k, msg_k = dispatch_wazuh_ar(clean_agent, "!kill-process", ["kill", str(kt)])
         if ok_k:
-            killed_target = str(proc_target)
+            killed_targets_ok.append(str(kt))
         ar_logs.append(msg_k)
+    killed_target = killed_targets_ok[0] if killed_targets_ok else None
+
+    if killed_targets_ok and file_path and path_ok:
+        kill_delay = _get_phase1_kill_to_quarantine_delay()
+        if kill_delay > 0:
+            time.sleep(kill_delay)
 
     # Bước 1.2: Cách ly file nếu đường dẫn hợp lệ và không phải file hệ thống lõi
     if file_path:
@@ -236,8 +301,9 @@ def execute_phase1_fast_containment(
         q_files.append(quarantined_target)
 
     killed_procs = list(existing.get("killed_processes", []))
-    if killed_target and killed_target not in killed_procs:
-        killed_procs.append(killed_target)
+    for kt_ok in killed_targets_ok:
+        if kt_ok not in killed_procs:
+            killed_procs.append(kt_ok)
 
     containment_state = {
         "agent_id": clean_agent,
@@ -279,17 +345,18 @@ def execute_phase1_fast_containment(
         )
     save_persistent_state()
 
+    proc_display = ", ".join(kill_targets) if kill_targets else "N/A"
     if was_locked:
         log_event(
             "ACTION",
             f"🔒 [PHASE 1 - FAST CONTAIN (LOCKED)] Agent {clean_agent} ({victim_ip}): Đã cách ly file '{file_path or 'N/A'}', "
-            f"dừng tiến trình '{proc_target or 'N/A'}' & GIỮ NGUYÊN KHÓA CÔ LẬP MẠNG (ISOLATED (LOCKED)).",
+            f"dừng tiến trình '{proc_display}' & GIỮ NGUYÊN KHÓA CÔ LẬP MẠNG (ISOLATED (LOCKED)).",
         )
     else:
         log_event(
             "ACTION",
             f"⚡ [PHASE 1 - FAST CONTAIN] Agent {clean_agent} ({victim_ip}): Đã cách ly file '{file_path or 'N/A'}', "
-            f"dừng tiến trình '{proc_target or 'N/A'}' & CÔ LẬP MẠNG TẠM THỜI qua Wazuh API (:55000).",
+            f"dừng tiến trình '{proc_display}' & CÔ LẬP MẠNG TẠM THỜI qua Wazuh API (:55000).",
         )
 
     return {

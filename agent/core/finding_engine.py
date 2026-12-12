@@ -501,6 +501,113 @@ def _compute_finding_feature_growth(
     return reasons
 
 
+def _is_meaningful_scalar(val: Any) -> bool:
+    if val is None:
+        return False
+    s = str(val).strip()
+    return bool(s) and s.lower() not in _PLACEHOLDER_VALUES
+
+
+def _is_nonempty_hash(val: Any) -> bool:
+    if not _is_meaningful_scalar(val):
+        return False
+    return not is_empty_file_hash(str(val).strip().lower())
+
+
+def _merge_pending_alert_snapshot(existing_snap: Any, new_rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge a newer alert into an already-queued snapshot for the same Finding without losing evidence."""
+    merged = dict(new_rec)
+    if not isinstance(existing_snap, dict):
+        return merged
+
+    # 1. primary_hash: newer non-empty hash always wins; otherwise preserve earlier non-empty hash
+    new_hash = merged.get("primary_hash")
+    old_hash = existing_snap.get("primary_hash")
+    if not _is_nonempty_hash(new_hash):
+        if _is_nonempty_hash(old_hash):
+            merged["primary_hash"] = old_hash
+        elif not _is_meaningful_scalar(new_hash) and _is_meaningful_scalar(old_hash):
+            merged["primary_hash"] = old_hash
+
+    # 2. file_hashes: union with newest first; avoid carrying over 0-byte hash when real hash exists
+    new_hashes = [h for h in (merged.get("file_hashes") or []) if _is_meaningful_scalar(h)]
+    old_hashes = [h for h in (existing_snap.get("file_hashes") or []) if _is_meaningful_scalar(h)]
+    has_real_new_hash = any(_is_nonempty_hash(h) for h in new_hashes) or _is_nonempty_hash(merged.get("primary_hash"))
+    if old_hashes:
+        seen_low = {str(h).strip().lower() for h in new_hashes}
+        combined_hashes = list(new_hashes)
+        for h in old_hashes:
+            hl = str(h).strip().lower()
+            if has_real_new_hash and is_empty_file_hash(hl):
+                continue
+            if hl not in seen_low:
+                seen_low.add(hl)
+                combined_hashes.append(h)
+        if combined_hashes:
+            merged["file_hashes"] = combined_hashes
+
+    if not _is_nonempty_hash(merged.get("primary_hash")):
+        for h in (merged.get("file_hashes") or []):
+            if _is_nonempty_hash(h):
+                merged["primary_hash"] = h
+                break
+
+    # 3. Evidence scalars: fill only when missing/placeholder on the new alert
+    for key in ("file_path", "encoded_payload"):
+        if not _is_meaningful_scalar(merged.get(key)) and _is_meaningful_scalar(existing_snap.get(key)):
+            merged[key] = existing_snap[key]
+
+    # process_name / process_id: keep PID paired with its own process_name (avoid mismatched name+PID)
+    new_proc_present = _is_meaningful_scalar(merged.get("process_name"))
+    old_proc_present = _is_meaningful_scalar(existing_snap.get("process_name"))
+    if not new_proc_present and old_proc_present:
+        merged["process_name"] = existing_snap["process_name"]
+        if not _is_meaningful_scalar(merged.get("process_id")) and _is_meaningful_scalar(existing_snap.get("process_id")):
+            merged["process_id"] = existing_snap["process_id"]
+    elif (
+        not _is_meaningful_scalar(merged.get("process_id"))
+        and _is_meaningful_scalar(existing_snap.get("process_id"))
+        and (
+            not new_proc_present
+            or (
+                old_proc_present
+                and str(merged.get("process_name")).strip().lower()
+                == str(existing_snap.get("process_name")).strip().lower()
+            )
+        )
+    ):
+        merged["process_id"] = existing_snap["process_id"]
+
+    # 4. level: preserve higher severity level
+    try:
+        old_lvl = int(existing_snap.get("level", 0) or 0)
+    except Exception:
+        old_lvl = 0
+    try:
+        new_lvl = int(merged.get("level", 0) or 0)
+    except Exception:
+        new_lvl = 0
+    if old_lvl > new_lvl:
+        merged["level"] = old_lvl
+
+    # 5. mitre / mitre_ids: union without losing earlier MITRE tags
+    for mkey in ("mitre", "mitre_ids"):
+        old_m = existing_snap.get(mkey)
+        new_m = merged.get(mkey)
+        if isinstance(old_m, list) and old_m:
+            base_m = list(new_m) if isinstance(new_m, list) else []
+            seen_m = {str(x).strip().upper() for x in base_m if str(x).strip()}
+            for x in old_m:
+                xu = str(x).strip().upper()
+                if xu and xu not in seen_m:
+                    seen_m.add(xu)
+                    base_m.append(x)
+            if base_m:
+                merged[mkey] = base_m
+
+    return merged
+
+
 def _enqueue_pending_finding(
     case: Dict[str, Any],
     fnd: Dict[str, Any],
@@ -527,7 +634,7 @@ def _enqueue_pending_finding(
         existing["enqueued_ts"] = min(float(existing.get("enqueued_ts", ts) or ts), ts)
         existing["reason"] = reason or existing.get("reason") or "Tình tiết mới"
         existing["pending_mitre_refresh"] = bool(existing.get("pending_mitre_refresh") or fnd.get("pending_mitre_refresh"))
-        existing["alert_snapshot"] = dict(rec)
+        existing["alert_snapshot"] = _merge_pending_alert_snapshot(existing.get("alert_snapshot"), rec)
         enqueued = True
     else:
         item = {
@@ -1396,16 +1503,33 @@ def _select_representative_alert(case: Dict[str, Any], fnd: Dict[str, Any]) -> O
     def _has_exec(a: Dict[str, Any]) -> bool:
         return bool(_normalize_process_basename(a.get("process_name")) or str(a.get("encoded_payload") or "").strip())
 
+    rep: Optional[Dict[str, Any]] = None
     for a in reversed(alerts):
         if _has_nonempty_hash(a) and _has_exec(a):
-            return a
-    for a in reversed(alerts):
-        if _has_nonempty_hash(a):
-            return a
-    for a in reversed(alerts):
-        if _has_exec(a):
-            return a
-    return alerts[-1]
+            rep = a
+            break
+    if rep is None:
+        for a in reversed(alerts):
+            if _has_nonempty_hash(a):
+                rep = a
+                break
+    if rep is None:
+        for a in reversed(alerts):
+            if _has_exec(a):
+                rep = a
+                break
+    if rep is None:
+        rep = alerts[-1]
+
+    if len(alerts) == 1:
+        return dict(rep)
+
+    evidence_acc: Optional[Dict[str, Any]] = None
+    for a in alerts:
+        if a is rep:
+            continue
+        evidence_acc = dict(a) if evidence_acc is None else _merge_pending_alert_snapshot(evidence_acc, a)
+    return _merge_pending_alert_snapshot(evidence_acc, rep) if evidence_acc is not None else dict(rep)
 
 
 def select_findings_for_replay(

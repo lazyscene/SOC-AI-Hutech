@@ -223,29 +223,67 @@ namespace WazuhActiveResponse
             return killedCount;
         }
 
+        private static void TryClearReadOnlyAttribute(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                FileAttributes attr = File.GetAttributes(path);
+                if ((attr & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(path, attr & ~FileAttributes.ReadOnly);
+                    LogAr(string.Format("INFO cleared ReadOnly attribute on '{0}' prior to move", path));
+                }
+            }
+            catch (Exception ex)
+            {
+                LogAr(string.Format("WARNING unable to clear ReadOnly on '{0}': {1}", path, ex.Message));
+            }
+        }
+
         private static bool MoveFileWithLockRecovery(string resolvedTarget, string dest)
         {
-            bool killAttempted = false;
+            // Terminate processes executing from the target path BEFORE File.Move so intra-volume NTFS moves cannot leave malware running in RAM.
+            TerminateLockingProcessesForPath(resolvedTarget);
+            TryClearReadOnlyAttribute(resolvedTarget);
+
             for (int attempt = 1; attempt <= 5; attempt++)
             {
                 try
                 {
                     File.Move(resolvedTarget, dest);
-                    return true;
+                    if (File.Exists(dest) && !File.Exists(resolvedTarget))
+                    {
+                        return true;
+                    }
+                    LogAr(string.Format(
+                        "ERROR File.Move verification failed for '{0}' -> '{1}' (source still present or destination missing)",
+                        resolvedTarget,
+                        dest
+                    ));
+                    return false;
                 }
                 catch (IOException ex)
                 {
-                    if (!killAttempted)
-                    {
-                        killAttempted = true;
-                        TerminateLockingProcessesForPath(resolvedTarget);
-                    }
+                    TerminateLockingProcessesForPath(resolvedTarget);
+                    TryClearReadOnlyAttribute(resolvedTarget);
                     if (attempt == 5)
                     {
-                        LogAr(string.Format("ERROR File.Move locked/failed for '{0}': {1}", resolvedTarget, ex.Message));
+                        LogAr(string.Format("ERROR File.Move locked/failed (IOException) for '{0}': {1}", resolvedTarget, ex.Message));
                         return false;
                     }
-                    Thread.Sleep(200);
+                    Thread.Sleep(250);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    TerminateLockingProcessesForPath(resolvedTarget);
+                    TryClearReadOnlyAttribute(resolvedTarget);
+                    if (attempt == 5)
+                    {
+                        LogAr(string.Format("ERROR File.Move access denied/locked (UnauthorizedAccessException) for '{0}': {1}", resolvedTarget, ex.Message));
+                        return false;
+                    }
+                    Thread.Sleep(250);
                 }
                 catch (Exception ex)
                 {

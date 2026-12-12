@@ -2077,6 +2077,81 @@ class TestCaseManagement(unittest.TestCase):
             ["!quarantine-file", "!isolate-endpoint"],
         )
 
+    def test_phase1_prioritizes_executable_file_over_protected_parent_process(self):
+        """Phase 1 luôn ưu tiên suy diễn tên file .exe để kill, không bị PID powershell.exe (Rule 92203) che mất."""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch), \
+             patch("tools.wazuh_tools.time.sleep") as mock_sleep:
+            res = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=r"C:\Users\victim2\Downloads\nc.exe",
+                process_name=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                process_id="5908",
+                reason="PowerShell dropped nc.exe",
+                case_id="CASE-0099",
+            )
+
+        self.assertTrue(res["executed"])
+        self.assertEqual(res["killed_process"], "nc.exe")
+        self.assertEqual(
+            [cmd for _, cmd, _ in dispatched],
+            ["!kill-process", "!quarantine-file", "!isolate-endpoint"],
+        )
+        self.assertEqual(dispatched[0][2], ["kill", "nc.exe"])
+        mock_sleep.assert_called_once()
+
+    def test_phase1_skips_protected_process_without_executable_and_kills_non_protected_pid(self):
+        """Không bắn !kill-process vào tiến trình bảo vệ khi thiếu file .exe, vẫn kill PID tiến trình lạ."""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch), \
+             patch("tools.wazuh_tools.time.sleep") as mock_sleep:
+            res_protected = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=None,
+                process_name="powershell.exe",
+                process_id="5908",
+                reason="Suspicious PowerShell PID only",
+            )
+        self.assertTrue(res_protected["executed"])
+        self.assertIsNone(res_protected["killed_process"])
+        self.assertEqual([cmd for _, cmd, _ in dispatched], ["!isolate-endpoint"])
+        mock_sleep.assert_not_called()
+
+        dispatched.clear()
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch), \
+             patch("tools.wazuh_tools.time.sleep"):
+            res_custom = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=None,
+                process_name="beacon.exe",
+                process_id="4200",
+                reason="Suspicious custom process PID",
+            )
+        self.assertTrue(res_custom["executed"])
+        self.assertEqual(res_custom["killed_process"], "4200")
+        self.assertEqual([cmd for _, cmd, _ in dispatched], ["!kill-process", "!isolate-endpoint"])
+        self.assertEqual(dispatched[0][2], ["kill", "4200"])
+
     def test_extract_hashes_and_metadata_reads_sysmon_target_filename(self):
         """extract_hashes_and_metadata đọc fallback data.win.eventdata.targetFilename cho Sysmon Event ID 11 (92203/92213)."""
         from watchers.tailers import extract_hashes_and_metadata

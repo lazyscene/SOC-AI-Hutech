@@ -282,7 +282,15 @@ class TestWazuhActiveResponseScripts(unittest.TestCase):
         self.assertIn("TerminateLockingProcessesForPath", src)
         self.assertIn("MoveFileWithLockRecovery", src)
         self.assertIn("catch (IOException", src)
+        self.assertIn("catch (UnauthorizedAccessException", src)
+        self.assertIn("FileAttributes.ReadOnly", src)
+        self.assertIn("!File.Exists(resolvedTarget)", src)
         self.assertIn("FileShare.ReadWrite", src)
+        move_idx = src.index("MoveFileWithLockRecovery(")
+        self.assertLess(
+            src.index("TerminateLockingProcessesForPath(resolvedTarget)", move_idx),
+            src.index("File.Move(resolvedTarget, dest)", move_idx),
+        )
 
     def test_windows_isolation_sources_capture_and_restore_profiles(self):
         iso_cs = os.path.join(

@@ -500,6 +500,218 @@ class TestFindingEngine(unittest.TestCase):
         self.assertTrue(case["findings"][0]["pending_mitre_refresh"])
         self.assertEqual(case["findings"][0]["feature_reanalysis_count"], 1)
 
+    def test_pending_finding_snapshot_merge_preserves_evidence_in_both_orders(self):
+        nc_hash = "a" * 64
+        nc_path = r"C:\Users\victim2\Downloads\nc.exe"
+
+        for first_rule in ("554", "92203"):
+            case = {
+                "id": "CASE-0100",
+                "domain": "ENDPOINT",
+                "src_ip": "unknown",
+                "agent_id": "003",
+                "status": "OPEN",
+                "verdict": "UNKNOWN",
+                "verdict_history": [],
+                "alert_count": 0,
+                "slm_calls": 0,
+                "incident_alerts": [],
+            }
+            ingest_alert_into_findings(
+                case,
+                {
+                    "alert_id": "A0",
+                    "rule_id": "92057",
+                    "level": 12,
+                    "source": "Wazuh SIEM",
+                    "title": "Powershell base64",
+                    "process_name": "powershell.exe",
+                    "process_id": "1111",
+                    "encoded_payload": "UwB0AGEAcgB0AC0AUAByAG8AYwBlAHMAcwA=",
+                },
+                100.0,
+                is_new_case=True,
+            )
+            case["is_analyzing"] = True
+
+            fim_alert = {
+                "alert_id": "A1",
+                "rule_id": "554",
+                "level": 7,
+                "source": "Wazuh FIM (syscheck)",
+                "event_type": "added",
+                "title": "File added to the system",
+                "file_path": nc_path,
+                "primary_hash": nc_hash,
+                "file_hashes": [nc_hash],
+            }
+            sysmon_alert = {
+                "alert_id": "A2",
+                "rule_id": "92203",
+                "level": 6,
+                "source": "Wazuh SIEM",
+                "title": "File created in Downloads",
+                "file_path": nc_path,
+                "primary_hash": None,
+                "file_hashes": None,
+                "process_name": "powershell.exe",
+                "process_id": "4120",
+            }
+            pair = (fim_alert, sysmon_alert) if first_rule == "554" else (sysmon_alert, fim_alert)
+            res1 = ingest_alert_into_findings(case, pair[0], 101.0)
+            res2 = ingest_alert_into_findings(case, pair[1], 101.5)
+            self.assertTrue(res1["queued"])
+            self.assertTrue(res2["queued"])
+
+            queue = case["pending_finding_queue"]
+            self.assertEqual(len(queue), 1)
+            snap = queue[0]["alert_snapshot"]
+            self.assertEqual(snap["primary_hash"], nc_hash)
+            self.assertIn(nc_hash, snap.get("file_hashes") or [])
+            self.assertEqual(snap["process_name"], "powershell.exe")
+            self.assertEqual(snap["process_id"], "4120")
+            self.assertEqual(snap["level"], 7)
+            self.assertEqual(snap["rule_id"], pair[1]["rule_id"])
+
+    def test_pending_finding_snapshot_merge_hash_override_and_proc_pid_isolation(self):
+        h1 = "1" * 64
+        h2 = "2" * 64
+        nc_path = r"C:\Users\victim2\Downloads\nc.exe"
+
+        case = {
+            "id": "CASE-0101",
+            "domain": "ENDPOINT",
+            "src_ip": "unknown",
+            "agent_id": "003",
+            "status": "OPEN",
+            "verdict": "UNKNOWN",
+            "verdict_history": [],
+            "alert_count": 0,
+            "slm_calls": 0,
+            "incident_alerts": [],
+        }
+        ingest_alert_into_findings(
+            case,
+            {"alert_id": "A0", "rule_id": "92057", "level": 12, "process_name": "powershell.exe"},
+            200.0,
+            is_new_case=True,
+        )
+        case["is_analyzing"] = True
+
+        # 0-byte empty hash + powershell.exe (PID 4120) first
+        ingest_alert_into_findings(
+            case,
+            {
+                "alert_id": "A1",
+                "rule_id": "554",
+                "level": 5,
+                "source": "Wazuh FIM (syscheck)",
+                "event_type": "added",
+                "file_path": nc_path,
+                "primary_hash": EMPTY_SHA256,
+                "file_hashes": [EMPTY_SHA256],
+                "process_name": "powershell.exe",
+                "process_id": "4120",
+            },
+            201.0,
+        )
+        # Real hash H1 arrives -> overrides EMPTY_SHA256 and drops EMPTY_SHA256 from file_hashes
+        ingest_alert_into_findings(
+            case,
+            {
+                "alert_id": "A2",
+                "rule_id": "550",
+                "level": 7,
+                "source": "Wazuh FIM (syscheck)",
+                "event_type": "modified",
+                "file_path": nc_path,
+                "primary_hash": h1,
+                "file_hashes": [h1],
+            },
+            202.0,
+        )
+        snap = case["pending_finding_queue"][0]["alert_snapshot"]
+        self.assertEqual(snap["primary_hash"], h1)
+        self.assertNotIn(EMPTY_SHA256, [h.lower() for h in (snap.get("file_hashes") or [])])
+
+        # New real hash H2 and different process_name="nc.exe" (process_id=None) -> H2 wins, old PID NOT inherited
+        ingest_alert_into_findings(
+            case,
+            {
+                "alert_id": "A3",
+                "rule_id": "550",
+                "level": 7,
+                "source": "Wazuh FIM (syscheck)",
+                "event_type": "modified",
+                "file_path": nc_path,
+                "primary_hash": h2,
+                "file_hashes": [h2],
+                "process_name": "nc.exe",
+                "process_id": None,
+            },
+            203.0,
+        )
+        snap = case["pending_finding_queue"][0]["alert_snapshot"]
+        self.assertEqual(snap["primary_hash"], h2)
+        self.assertEqual(snap["process_name"], "nc.exe")
+        self.assertIsNone(snap.get("process_id"))
+
+    def test_select_findings_for_replay_merges_evidence_across_fim_and_sysmon_alerts(self):
+        nc_hash = "f" * 64
+        nc_path = r"C:\Users\victim2\Downloads\nc.exe"
+        case = {
+            "id": "CASE-0099",
+            "domain": "ENDPOINT",
+            "agent_id": "003",
+            "status": "OPEN",
+            "verdict": "UNKNOWN",
+            "verdict_history": [],
+            "alert_count": 0,
+            "slm_calls": 0,
+            "incident_alerts": [],
+        }
+        fnd = ingest_alert_into_findings(
+            case,
+            {
+                "alert_id": "A10",
+                "rule_id": "554",
+                "level": 7,
+                "source": "Wazuh FIM (syscheck)",
+                "event_type": "added",
+                "title": "File added to the system.",
+                "file_path": nc_path,
+                "primary_hash": nc_hash,
+                "file_hashes": [nc_hash],
+            },
+            400.0,
+            is_new_case=True,
+        )["finding"]
+        ingest_alert_into_findings(
+            case,
+            {
+                "alert_id": "A11",
+                "rule_id": "92203",
+                "level": 6,
+                "source": "Wazuh SIEM",
+                "title": "Executable dropped by powershell",
+                "file_path": nc_path,
+                "primary_hash": None,
+                "process_name": "powershell.exe",
+                "process_id": "5908",
+                "mitre": ["T1059.001"],
+            },
+            401.0,
+        )
+
+        selected = select_findings_for_replay(case, finding_id=fnd["id"])
+        self.assertEqual(len(selected), 1)
+        rep = selected[0]["alert"]
+        self.assertEqual(rep["alert_id"], "A10")
+        self.assertEqual(rep["primary_hash"], nc_hash)
+        self.assertEqual(rep["process_name"], "powershell.exe")
+        self.assertEqual(rep["process_id"], "5908")
+        self.assertIn("T1059.001", rep.get("mitre") or [])
+
 
 if __name__ == "__main__":
     unittest.main()
