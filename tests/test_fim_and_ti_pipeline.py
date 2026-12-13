@@ -522,13 +522,33 @@ class TestFimAndTiIntegration(unittest.TestCase):
         cmds_called = [call.args[1] for call in mock_ar.call_args_list]
         self.assertIn("!quarantine-file", cmds_called)
         self.assertIn("!isolate-endpoint", cmds_called)
-        self.assertIn("!unisolate-endpoint", cmds_called)
+        self.assertNotIn("!unisolate-endpoint", cmds_called)
 
         containment = STATE["endpoint_containment"].get("002", {})
-        self.assertEqual(containment.get("isolation_status"), "UNISOLATED (FILE QUARANTINED)")
+        self.assertEqual(containment.get("isolation_status"), "TEMP_ISOLATED")
         self.assertTrue(containment.get("file_quarantined"))
         self.assertEqual(containment.get("quarantined_file"), "/tmp/eicar_test.php")
-        self.assertIn("Đã mở cô lập mạng", STATE["decisions"][0]["endpoint_response"])
+        self.assertIn("Chờ xác nhận", STATE["decisions"][0]["endpoint_response"])
+
+        iso_dec = next(
+            d for d in STATE["tactical_decisions"]
+            if d.get("control_key") == "ENDPOINT_ISOLATION:002" and d.get("status") == "ACTIVE"
+        )
+        self.assertIsNotNone(iso_dec.get("pending_revert_proposal"))
+        self.assertEqual(iso_dec["pending_revert_proposal"].get("proposed_by"), "AI_SOAR")
+
+        # Khi SOC Commander duyệt đề xuất -> lúc này mới dispatch !unisolate-endpoint và giữ cách ly file
+        ok_rev, rev_res, _ = revert_tactical_decision(
+            iso_dec["id"],
+            reason="SOC Commander xác nhận tệp đã cách ly an toàn, mở cô lập mạng",
+            actor="SOC Commander",
+        )
+        self.assertTrue(ok_rev)
+        self.assertEqual(rev_res["decision"]["status"], "REVERTED")
+        cmds_after = [call.args[1] for call in mock_ar.call_args_list]
+        self.assertIn("!unisolate-endpoint", cmds_after)
+        self.assertEqual(STATE["endpoint_containment"]["002"].get("isolation_status"), "UNISOLATED (FILE QUARANTINED)")
+        self.assertTrue(STATE["endpoint_containment"]["002"].get("file_quarantined"))
 
     @patch("core.controller.call_ollama")
     @patch("tools.wazuh_tools.dispatch_wazuh_ar")

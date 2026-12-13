@@ -426,12 +426,14 @@ def close_expired_cases(now_ts: Optional[float] = None) -> int:
                 c["status"] = "CLOSED"
                 c["is_analyzing"] = False
                 c["closed_at"] = _format_ts(ts)
+                c["closed_at_ts"] = min(ts, last_ts + float(idle_limit))
                 c["close_reason"] = f"Idle timeout ({max(1, int(idle_limit // 60))} phút không có cảnh báo mới)"
                 closed_count += 1
             elif (ts - created_ts) >= CASE_MAX_DURATION_SECONDS:
                 c["status"] = "CLOSED"
                 c["is_analyzing"] = False
                 c["closed_at"] = _format_ts(ts)
+                c["closed_at_ts"] = min(ts, created_ts + float(CASE_MAX_DURATION_SECONDS))
                 c["close_reason"] = "Đạt trần thời lượng tối đa (4 giờ)"
                 closed_count += 1
         if closed_count > 0:
@@ -1495,10 +1497,12 @@ def update_case_status(case_id: str, new_status: str, reason: str = "") -> Tuple
         if clean_status == "CLOSED":
             case["is_analyzing"] = False
             case["closed_at"] = _format_ts(now_ts)
+            case["closed_at_ts"] = now_ts
             case["close_reason"] = reason or "Người vận hành SOC đóng thủ công"
             log_event("CASE", f"🔒 Đã đóng Case {case_id}: {case['close_reason']}")
         else:
             case["closed_at"] = None
+            case["closed_at_ts"] = None
             case["close_reason"] = None
             case["last_alert_ts"] = now_ts
             note = reason or "Mở lại Case thủ công"

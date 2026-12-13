@@ -506,16 +506,29 @@ class TestStaticFimAndEmptyFileGuardrails(unittest.TestCase):
                 }
             }
 
+        def fake_phase1_static(**kwargs):
+            STATE["endpoint_containment"]["003"] = {
+                "agent_id": "003",
+                "victim_ip": "192.168.45.17",
+                "isolation_status": "TEMP_ISOLATED",
+                "file_quarantined": True,
+                "quarantined_file": kwargs.get("file_path"),
+                "quarantined_files": [kwargs.get("file_path")],
+                "source_case_id": kwargs.get("case_id", ""),
+                "case_ids": [kwargs.get("case_id")] if kwargs.get("case_id") else [],
+            }
+            return {
+                "executed": True,
+                "quarantined_file": kwargs.get("file_path"),
+                "killed_process": None,
+            }
+
         with patch(
             "core.controller.tool_check_file_hash",
             return_value="[TI Hash] CIRCL KnownMalicious (malshare.com). Verdict: MALICIOUS",
         ), patch("core.controller.validate_target_agent", return_value=(True, "003")), patch(
             "core.controller.execute_phase1_fast_containment",
-            return_value={
-                "executed": True,
-                "quarantined_file": r"c:\users\victim2\downloads\wannacry.bin",
-                "killed_process": None,
-            },
+            side_effect=fake_phase1_static,
         ), patch("core.controller.tool_wazuh_endpoint_response") as mock_ep_resp, patch.dict(
             TOOLS_MAP, {"tool_wazuh_endpoint_response": mock_ep_resp}
         ), patch(
@@ -544,8 +557,15 @@ class TestStaticFimAndEmptyFileGuardrails(unittest.TestCase):
 
         codes = [ev.get("rule_code") for ev in STATE["guardrail_events"]]
         self.assertIn("GRD_STATIC_FIM_NO_EXECUTION", codes)
-        mock_ep_resp.assert_called_once()
-        self.assertEqual(mock_ep_resp.call_args.kwargs.get("action"), "release_isolation")
+        mock_ep_resp.assert_not_called()
+        self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "TEMP_ISOLATED")
+        iso_dec = next(
+            d for d in STATE["tactical_decisions"]
+            if d.get("control_key") == "ENDPOINT_ISOLATION:003" and d.get("status") == "ACTIVE"
+        )
+        self.assertIsNotNone(iso_dec.get("pending_revert_proposal"))
+        self.assertEqual(iso_dec["pending_revert_proposal"].get("proposed_by"), "AI_SOAR")
+        self.assertIn("Chờ xác nhận", STATE["decisions"][0]["endpoint_response"])
 
     def test_case_with_prior_powershell_execution_still_allows_keep_isolated_on_followup_fim(self):
         nc_sha = "e8fbec25db4f9d95b5e8f41cca51a4b32be8674a4dea7a45b6f7aeb22dbc38db"
@@ -844,19 +864,118 @@ class TestRoomDeletionAndRedropPersistence(unittest.TestCase):
         ), patch(
             "core.case_manager.save_persistent_state"
         ):
-            # Drop #1: Phase 1 quarantines, Phase 2 deterministic fallback releases isolation
+            # Drop #1: Phase 1 quarantines & temp-isolates, Phase 2 deterministic fallback opens Pending Revert Proposal
             run_agent_loop(dict(alert))
-            # Drop #2 (same file re-dropped): MUST run Phase 1 again + inject Persistence context + escalate keep_isolated
+            iso_after_drop1 = next(
+                d for d in STATE["tactical_decisions"]
+                if d.get("control_key") == "ENDPOINT_ISOLATION:003" and d.get("status") == "ACTIVE"
+            )
+            self.assertIsNotNone(iso_after_drop1.get("pending_revert_proposal"))
+            self.assertEqual(ep_actions, [])
+
+            # Drop #2 (same file re-dropped): MUST run Phase 1 again + inject Persistence context + escalate keep_isolated + clear stale proposal
             run_agent_loop(dict(alert))
 
         self.assertEqual(mock_phase1.call_count, 2)
         self.assertEqual(len(captured_prompts), 2)
         self.assertIn("Tái xuất hiện", captured_prompts[1])
         self.assertIn("Persistence", captured_prompts[1])
-        self.assertEqual(ep_actions, ["release_isolation", "keep_isolated"])
+        self.assertEqual(ep_actions, ["keep_isolated"])
         self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "ISOLATED (LOCKED)")
+        self.assertIsNone(iso_after_drop1.get("pending_revert_proposal"))
         codes = [ev.get("rule_code") for ev in STATE["guardrail_events"]]
         self.assertNotIn("GRD_STATIC_FIM_NO_EXECUTION", codes)
+
+    def test_llm_phase2_release_isolation_opens_revert_proposal_without_auto_unisolate(self):
+        wc_sha = "ed01ebfbc9eb5bbea545af4d01bf5f1071661840480439c6e5babe8e080e41aa"
+        step = {"n": 0}
+
+        def llm_calls_release_isolation(messages, tools=None):
+            step["n"] += 1
+            if step["n"] == 1:
+                return {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "tool_wazuh_endpoint_response",
+                                    "arguments": {
+                                        "agent_id": "003",
+                                        "action": "release_isolation",
+                                        "file_path": r"c:\users\victim2\downloads\wannacry.bin",
+                                        "reason": "Static file only — open revert ticket for operator review",
+                                    },
+                                }
+                            }
+                        ],
+                    }
+                }
+            return {
+                "message": {
+                    "role": "assistant",
+                    "content": '{"verdict": "TRUE POSITIVE", "mitre": [], "threat_intelligence": "MALICIOUS", "reasoning": "Đã tạo đề xuất gỡ cô lập mạng chờ duyệt."}',
+                }
+            }
+
+        def fake_phase1(**kwargs):
+            STATE["endpoint_containment"]["003"] = {
+                "agent_id": "003",
+                "victim_ip": "192.168.45.17",
+                "isolation_status": "TEMP_ISOLATED",
+                "file_quarantined": True,
+                "quarantined_file": kwargs.get("file_path"),
+                "quarantined_files": [kwargs.get("file_path")],
+                "source_case_id": kwargs.get("case_id", ""),
+                "case_ids": [kwargs.get("case_id")] if kwargs.get("case_id") else [],
+            }
+            return {
+                "executed": True,
+                "quarantined_file": kwargs.get("file_path"),
+                "killed_process": None,
+            }
+
+        with patch(
+            "core.controller.tool_check_file_hash",
+            return_value="[TI Hash] CIRCL KnownMalicious (malshare.com). Verdict: MALICIOUS",
+        ), patch("core.controller.validate_target_agent", return_value=(True, "003")), patch(
+            "core.controller.execute_phase1_fast_containment", side_effect=fake_phase1
+        ), patch("core.controller.tool_wazuh_endpoint_response") as mock_ep_resp, patch.dict(
+            TOOLS_MAP, {"tool_wazuh_endpoint_response": mock_ep_resp}
+        ), patch(
+            "core.controller.call_ollama", side_effect=llm_calls_release_isolation
+        ), patch(
+            "core.controller.save_persistent_state"
+        ), patch(
+            "core.case_manager.save_persistent_state"
+        ):
+            run_agent_loop(
+                {
+                    "source": "Wazuh FIM (syscheck)",
+                    "rule_id": "554",
+                    "level": 5,
+                    "title": "File added to the system.",
+                    "agent": "victim-windows-10",
+                    "agent_id": "003",
+                    "src_ip": "unknown",
+                    "agent_ip": "192.168.45.17",
+                    "victim_ip": "192.168.45.17",
+                    "file_path": r"c:\users\victim2\downloads\wannacry.bin",
+                    "event_type": "added",
+                    "primary_hash": wc_sha,
+                }
+            )
+
+        mock_ep_resp.assert_not_called()
+        self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "TEMP_ISOLATED")
+        iso_dec = next(
+            d for d in STATE["tactical_decisions"]
+            if d.get("control_key") == "ENDPOINT_ISOLATION:003" and d.get("status") == "ACTIVE"
+        )
+        self.assertIsNotNone(iso_dec.get("pending_revert_proposal"))
+        self.assertEqual(iso_dec["pending_revert_proposal"].get("reason"), "Static file only — open revert ticket for operator review")
+        self.assertIn("Chờ xác nhận", STATE["decisions"][0]["endpoint_response"])
 
 
 if __name__ == "__main__":

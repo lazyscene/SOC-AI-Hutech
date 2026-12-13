@@ -195,7 +195,7 @@ function renderDashboardStreamAndVerdicts(data) {
 
             let arHtml = '';
             if (d.endpoint_response) {
-                const isLocked = d.endpoint_response.includes('Giữ khóa cô lập');
+                const isLocked = d.endpoint_response.includes('Giữ khóa cô lập') || d.endpoint_response.includes('Chờ xác nhận');
                 const arStyle = isLocked
                     ? 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/30'
                     : 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/30';

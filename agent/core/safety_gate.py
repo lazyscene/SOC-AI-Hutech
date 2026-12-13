@@ -515,7 +515,7 @@ def evaluate_llm_action_safety(
         if act == "keep_isolated" and ctx.get("is_pure_static_fim"):
             reason = (
                 "Từ chối Wazuh AR [SAFETY GATE]: Sự kiện là FIM tĩnh thuần túy (chưa có bằng chứng tiến trình thực thi). "
-                "Theo chính sách 2 pha, chỉ giữ cách ly tệp và gọi 'release_isolation' để mở lại mạng, không khóa cứng 'keep_isolated' chỉ dựa trên tên tệp."
+                "Theo chính sách 2 pha, chỉ giữ cách ly tệp và gọi 'release_isolation' để tạo đề xuất gỡ cô lập mạng (chờ xác nhận), không khóa cứng 'keep_isolated' chỉ dựa trên tên tệp."
             )
             record_guardrail_event(
                 rule_code="GRD_STATIC_FIM_NO_EXECUTION",

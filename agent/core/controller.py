@@ -776,7 +776,7 @@ def _execute_case_analysis_step(
             "   - FALSE POSITIVE: Khi Threat Intel xac nhan CLEAN hoac bang chung the hien hoat dong he dieu hanh / runtime ung dung hop le.\n"
             "   - SUSPICIOUS: Khi co dau hieu bat thuong ve vi tri tep thuc thi/script hoac hanh vi nghi van nhung chua du ket luan.\n"
             "5. PHAN UNG MAY TRAM 2 GIAI DOAN (Wazuh Active Response tool_wazuh_endpoint_response — CHI KHI Giai doan 1 da kich hoat va da co bang chung doc hai/co lap):\n"
-            "   - Neu Giai doan 1 da kich hoat va tep doc hai CHUA DUOC THUC THI hoac KHONG CO KHA NANG LAY LAN NGANG, goi tool_wazuh_endpoint_response(action='release_isolation') de MO CO LAP MANG nhung VAN GIU CACH LY FILE.\n"
+            "   - Neu Giai doan 1 da kich hoat va tep doc hai CHUA DUOC THUC THI hoac KHONG CO KHA NANG LAY LAN NGANG, goi tool_wazuh_endpoint_response(action='release_isolation') de MO TICKET DE XUAT GO CO LAP MANG (Pending Revert Proposal) cho SOC Commander xac nhan trong Controls & Approvals, VAN GIU CACH LY FILE.\n"
             "   - Neu ma doc DA DUOC THUC THI (co tien trinh Sysmon/Auditd/PowerShell/Reverse shell) VA CO NGUY CO LAY LAN / KET NOI C2 (T1021, T1570, T1059), goi tool_wazuh_endpoint_response(action='keep_isolated') de GIU CO LAP MANG.\n"
             "6. Cuoi cung, tra ve DUY NHAT mot doi tuong JSON hop le (khong kem van ban ngoai JSON) theo cau truc:\n"
             '   {"verdict": "<1 nhan ket luan>", "mitre": ["T1xxx"], "threat_intelligence": "<ket qua TI Hash>", "reasoning": "<nguyen nhan & bien phap bang tieng Viet>"}\n'
@@ -1018,15 +1018,48 @@ def _execute_case_analysis_step(
                     if fn_name in TOOLS_MAP:
                         call_args = dict(fn_args or {})
                         if fn_name == "tool_wazuh_endpoint_response":
-                            call_args.setdefault("case_id", case_obj["id"])
-                            call_args["caller"] = "llm_auto"
-                        result = TOOLS_MAP[fn_name](**call_args)
-                        if fn_name == "tool_wazuh_endpoint_response":
+                            from core.contingency_room import (
+                                clear_pending_isolation_revert_proposal,
+                                propose_phase2_release_isolation,
+                            )
+
                             chosen_act = str(call_args.get("action", "")).strip().lower()
-                            if chosen_act in ["release_isolation", "keep_isolated"]:
-                                phase2_action_taken = chosen_act
-                            elif chosen_act == "fast_contain" and not phase1_info:
-                                phase1_info = STATE.get("endpoint_containment", {}).get(str(call_args.get("agent_id", agent_id)).strip())
+                            target_aid = str(call_args.get("agent_id", "") or agent_id).strip()
+                            if chosen_act == "release_isolation":
+                                prop_reason = (
+                                    str(call_args.get("reason") or "").strip()
+                                    or "Tệp độc hại chưa thực thi / không có hành vi lây lan -> Đề xuất gỡ cô lập mạng (giữ cách ly file), chờ SOC Commander xác nhận"
+                                )
+                                ok_prop, prop_res, prop_msg = propose_phase2_release_isolation(
+                                    agent_id=target_aid,
+                                    reason=prop_reason,
+                                    case_id=case_obj["id"],
+                                    proposed_by="AI_SOAR",
+                                )
+                                result = prop_msg
+                                if ok_prop:
+                                    phase2_action_taken = "propose_release_isolation"
+                                    dec_id_str = str(((prop_res or {}).get("decision") or {}).get("id") or "")
+                                    log_event(
+                                        "ACTION",
+                                        f"⏳ [PHASE 2 - PROPOSE RELEASE] Agent {target_aid}: Đã tạo đề xuất gỡ cô lập mạng ({dec_id_str}) — "
+                                        "chờ SOC Commander xác nhận tại Controls & Approvals (giữ cách ly file).",
+                                    )
+                            else:
+                                call_args.setdefault("case_id", case_obj["id"])
+                                call_args["caller"] = "llm_auto"
+                                result = TOOLS_MAP[fn_name](**call_args)
+                                if chosen_act == "keep_isolated":
+                                    if not (str(result).startswith("Lỗi") or str(result).startswith("Từ chối")):
+                                        phase2_action_taken = "keep_isolated"
+                                        clear_pending_isolation_revert_proposal(
+                                            target_aid,
+                                            reason=str(call_args.get("reason") or "Nâng mức cô lập lên ISOLATED (LOCKED)"),
+                                        )
+                                elif chosen_act == "fast_contain" and not phase1_info:
+                                    phase1_info = STATE.get("endpoint_containment", {}).get(target_aid)
+                        else:
+                            result = TOOLS_MAP[fn_name](**call_args)
                     else:
                         result = f"Ham {fn_name} khong ton tai."
 
@@ -1234,6 +1267,11 @@ def _execute_case_analysis_step(
                 == "ISOLATED (LOCKED)"
             )
 
+            from core.contingency_room import (
+                clear_pending_isolation_revert_proposal,
+                propose_phase2_release_isolation,
+            )
+
             if is_executed_and_spreading:
                 keep_reason = (
                     "Tệp độc hại tái xuất hiện sau khi đã cách ly (nghi ngờ cơ chế Persistence/Dropper đang hoạt động)"
@@ -1252,6 +1290,7 @@ def _execute_case_analysis_step(
                 )
                 if not (res_p2.startswith("Lỗi") or res_p2.startswith("Từ chối")):
                     phase2_action_taken = "keep_isolated"
+                    clear_pending_isolation_revert_proposal(clean_agent_id, reason=keep_reason)
             elif host_locked:
                 log_event(
                     "ACTION",
@@ -1266,25 +1305,35 @@ def _execute_case_analysis_step(
                 if not phase1_iso_ok:
                     log_event(
                         "WARNING",
-                        f"⚠️ [PHASE 2] Bỏ qua release_isolation trên Agent {clean_agent_id} vì Phase 1 chưa cô lập thành công.",
+                        f"⚠️ [PHASE 2] Bỏ qua đề xuất gỡ cô lập trên Agent {clean_agent_id} vì Phase 1 chưa cô lập thành công.",
                     )
                 else:
-                    res_p2 = str(
-                        tool_wazuh_endpoint_response(
-                            agent_id=clean_agent_id,
-                            action="release_isolation",
-                            file_path=file_path or "",
-                            reason="Tệp độc hại chưa thực thi / không có hành vi lây lan -> Mở cô lập mạng, giữ cách ly file",
-                            case_id=case_obj["id"],
-                            caller="system",
-                        )
+                    ok_prop, prop_res, prop_msg = propose_phase2_release_isolation(
+                        agent_id=clean_agent_id,
+                        reason="Tệp độc hại chưa thực thi / không có hành vi lây lan -> Đề xuất gỡ cô lập mạng (giữ cách ly file), chờ SOC Commander xác nhận",
+                        case_id=case_obj["id"],
+                        proposed_by="AI_SOAR",
                     )
-                    if not (res_p2.startswith("Lỗi") or res_p2.startswith("Từ chối")):
-                        phase2_action_taken = "release_isolation"
+                    if ok_prop:
+                        phase2_action_taken = "propose_release_isolation"
+                        dec_id_str = str(((prop_res or {}).get("decision") or {}).get("id") or "")
+                        log_event(
+                            "ACTION",
+                            f"⏳ [PHASE 2 - PROPOSE RELEASE] Agent {clean_agent_id}: Đã tạo đề xuất gỡ cô lập mạng ({dec_id_str}) — "
+                            "chờ SOC Commander xác nhận tại Controls & Approvals (giữ cách ly file).",
+                        )
+                    else:
+                        log_event("WARNING", f"⚠️ [PHASE 2] Không thể tạo đề xuất gỡ cô lập cho Agent {clean_agent_id}: {prop_msg}")
 
     if phase2_action_taken == "keep_isolated":
         target_ep = clean_agent_id if valid_agent else "endpoint"
         endpoint_response_summary = f"⚡ Phase 1: Cách ly & Cô lập tạm thời Agent {target_ep} -> 🔒 Phase 2: Giữ khóa cô lập mạng"
+    elif phase2_action_taken == "propose_release_isolation":
+        target_ep = clean_agent_id if valid_agent else "endpoint"
+        endpoint_response_summary = (
+            f"⚡ Phase 1: Cách ly & Cô lập tạm thời Agent {target_ep} -> "
+            f"⏳ Phase 2: Đã tạo đề xuất gỡ cô lập mạng (Chờ xác nhận tại Controls & Approvals · Giữ cách ly file)"
+        )
     elif phase2_action_taken == "release_isolation":
         target_ep = clean_agent_id if valid_agent else "endpoint"
         endpoint_response_summary = f"⚡ Phase 1: Cách ly & Cô lập tạm thời Agent {target_ep} -> 🔓 Phase 2: Đã mở cô lập mạng (Vẫn giữ cách ly file)"
