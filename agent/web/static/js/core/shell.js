@@ -52,6 +52,9 @@ function switchView(viewName, opts = {}) {
         selectedAlertId = '';
         alertBackContext = null;
     }
+    if (viewName === 'alerts' && typeof markAlertsAsSeen === 'function') {
+        markAlertsAsSeen();
+    }
     if (viewName === 'rooms' && !opts.preserveDetail) {
         roomsViewMode = 'list';
         isEditingRoomName = false;

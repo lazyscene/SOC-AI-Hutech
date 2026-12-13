@@ -1136,10 +1136,18 @@ function _renderRoomWorkspaceHeader(activeRoom) {
             : `${renderIcon('archive', 'w-3.5 h-3.5')}<span>Archive</span>`;
     }
 
+    const streamMsgCount = (activeRoom.messages || []).length;
     const sBadge = document.getElementById('room-tab-stream-badge');
-    if (sBadge) sBadge.textContent = (activeRoom.messages || []).length;
+    if (sBadge) {
+        sBadge.textContent = typeof formatCompactBadgeCount === 'function' ? formatCompactBadgeCount(streamMsgCount, 999) : String(streamMsgCount);
+        sBadge.title = `${streamMsgCount} tin nhắn trong Stream`;
+    }
+    const roomCasesCount = (activeRoom.case_ids || []).length;
     const cBadge = document.getElementById('room-tab-cases-badge');
-    if (cBadge) cBadge.textContent = (activeRoom.case_ids || []).length;
+    if (cBadge) {
+        cBadge.textContent = typeof formatCompactBadgeCount === 'function' ? formatCompactBadgeCount(roomCasesCount, 999) : String(roomCasesCount);
+        cBadge.title = `${roomCasesCount} case liên kết`;
+    }
 
     // Populate Chat Case select safely without resetting chosen option mid-use
     const roomCases = board.room_cases_enriched || [];

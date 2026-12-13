@@ -221,3 +221,26 @@ function stripVolatileBoardFields(board) {
     const { refreshed_at, ...rest } = board;
     return rest;
 }
+
+const SOC_VN_TZ_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+function formatCompactBadgeCount(count, max = 99) {
+    const num = Math.max(0, Math.floor(Number(count) || 0));
+    const cap = Math.max(1, Math.floor(Number(max) || 99));
+    return num > cap ? `${cap}+` : String(num);
+}
+
+function getVnStartOfTodayTsSec(nowMs = Date.now()) {
+    const baseMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const vnDate = new Date(baseMs + SOC_VN_TZ_OFFSET_MS);
+    const startVnMs = Date.UTC(vnDate.getUTCFullYear(), vnDate.getUTCMonth(), vnDate.getUTCDate()) - SOC_VN_TZ_OFFSET_MS;
+    return startVnMs / 1000;
+}
+
+function getAlertTimestampSec(alertObj, parentCase = null) {
+    const raw = (alertObj && alertObj.captured_at_ts)
+        || (parentCase && (parentCase.last_alert_ts || parentCase.created_at_ts))
+        || 0;
+    const num = Number(raw);
+    return (Number.isFinite(num) && num > 0) ? num : 0;
+}

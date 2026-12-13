@@ -578,6 +578,7 @@ async function updateAlertTriageStatus(alertId, newStatus) {
             return;
         }
         _applyAlertUpdateToLocalCache(data.alert);
+        if (typeof updateSidebarBadges === 'function') updateSidebarBadges();
         lastAlertDetailRenderSignature = '';
         lastAlertsQueueSignature = '';
         lastAlertsRenderSignature = '';

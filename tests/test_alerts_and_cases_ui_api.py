@@ -672,6 +672,33 @@ class TestAlertsAndCasesMetadataApi(unittest.TestCase):
         self.assertIn("d.source_case_id", cases_js)
         self.assertIn("_renderCaseActiveControlsCard", cases_js)
 
+    def test_sidebar_badge_daily_seen_reset_and_overflow_contracts(self):
+        with open(os.path.join(AGENT_DIR, "web", "templates", "index.html"), "r", encoding="utf-8") as fh:
+            index_html = fh.read()
+        for bid in ("btn-case-count", "btn-alert-count", "btn-controls-count", "btn-room-count", "btn-asset-count"):
+            idx = index_html.index(f'id="{bid}"')
+            snippet = index_html[idx : idx + 120]
+            self.assertIn("sidebar-badge shrink-0 whitespace-nowrap", snippet)
+
+        with open(os.path.join(AGENT_DIR, "web", "static", "css", "iris-theme.css"), "r", encoding="utf-8") as fh:
+            css_text = fh.read()
+        self.assertIn(".sidebar-badge {\n    flex-shrink: 0;\n    white-space: nowrap;", css_text)
+        self.assertIn(".sidebar-collapsed .sidebar-badge", css_text)
+
+        with open(os.path.join(AGENT_DIR, "web", "static", "js", "core", "utils.js"), "r", encoding="utf-8") as fh:
+            utils_js = fh.read()
+        for sym in ("formatCompactBadgeCount", "getVnStartOfTodayTsSec", "getAlertTimestampSec"):
+            self.assertIn(sym, utils_js)
+
+        with open(os.path.join(AGENT_DIR, "web", "static", "js", "app.js"), "r", encoding="utf-8") as fh:
+            app_js = fh.read()
+        for sym in ("loadAlertsSeenState", "computeAlertBadgeStats", "markAlertsAsSeen", "updateSidebarBadges"):
+            self.assertIn(sym, app_js)
+
+        with open(os.path.join(AGENT_DIR, "web", "static", "js", "core", "shell.js"), "r", encoding="utf-8") as fh:
+            shell_js = fh.read()
+        self.assertIn("if (viewName === 'alerts' && typeof markAlertsAsSeen === 'function')", shell_js)
+
 
 if __name__ == "__main__":
     unittest.main()

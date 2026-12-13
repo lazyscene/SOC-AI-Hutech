@@ -28,6 +28,10 @@ const caseNoteDrafts = {};
 const caseDateGroupToggles = {};
 
 // Alerts cache & drill-down state
+const ALERTS_LAST_SEEN_TS_KEY = 'soc_alerts_last_seen_ts';
+const ALERTS_LAST_SEEN_IDS_KEY = 'soc_alerts_last_seen_ids';
+let alertsLastSeenTs = 0;
+let alertsSeenAtCutoffIds = new Set();
 let selectedAlertId = '';
 let alertBackContext = null;
 let alertPage = 1;

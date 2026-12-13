@@ -70,6 +70,16 @@ code, pre, .font-mono, .iris-kbd {
     font-variant-numeric: tabular-nums;
 }
 
+.sidebar-badge {
+    flex-shrink: 0;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    line-height: 1.15;
+}
+
 .iris-panel {
     background-color: hsl(var(--card));
     color: hsl(var(--card-foreground));

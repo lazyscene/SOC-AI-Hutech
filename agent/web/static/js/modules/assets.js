@@ -206,8 +206,12 @@ async function saveAssetForm(e) {
         const data = await res.json();
         if (data.success) {
             cachedAssetsData = data.assets || cachedAssetsData;
-            const badge = document.getElementById('btn-asset-count');
-            if (badge) badge.innerText = cachedAssetsData.length;
+            if (typeof updateSidebarBadges === 'function') {
+                updateSidebarBadges();
+            } else {
+                const badge = document.getElementById('btn-asset-count');
+                if (badge) badge.textContent = typeof formatCompactBadgeCount === 'function' ? formatCompactBadgeCount(cachedAssetsData.length, 99) : String(cachedAssetsData.length);
+            }
             resetAssetForm();
             renderAssetsFromCache(true);
         } else {
@@ -225,8 +229,12 @@ async function deleteAssetItem(assetId, assetName) {
         const data = await res.json();
         if (data.success) {
             cachedAssetsData = data.assets || [];
-            const badge = document.getElementById('btn-asset-count');
-            if (badge) badge.innerText = cachedAssetsData.length;
+            if (typeof updateSidebarBadges === 'function') {
+                updateSidebarBadges();
+            } else {
+                const badge = document.getElementById('btn-asset-count');
+                if (badge) badge.textContent = typeof formatCompactBadgeCount === 'function' ? formatCompactBadgeCount(cachedAssetsData.length, 99) : String(cachedAssetsData.length);
+            }
             if (document.getElementById('asset-edit-id').value === assetId) resetAssetForm();
             renderAssetsFromCache(true);
         } else {
