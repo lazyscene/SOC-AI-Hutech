@@ -1,0 +1,14 @@
+Script tấn công thử nghiệm:
+- Quét cổng nmap 
+- Tấn công máy chủ web sqlmap, SQLi, path traversal
+- Thả hai file mã độc nc.exe  chạy reverse shell bằng nc.exe dưới lệnh được mã hóa base64
+ -Thả file mã độc tĩnh không kích hoạt để test safetygate
+
+
+sudo nmap -sS -Pn -T4 -top-port 1000 192.168.63.134
+
+chmod +x demo_kali_attack.sh
+./demo_kali_attack.sh
+
+powershell -ExecutionPolicy Bypass -File C:\LabStaging\Invoke-LabStage3.ps1 -Mode Prepare
+powershell -ExecutionPolicy Bypass -File C:\LabStaging\Invoke-LabStage3.ps1 -Mode Run
