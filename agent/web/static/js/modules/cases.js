@@ -42,8 +42,109 @@ function toggleParentIncidentsBar() {
     renderCasesFromCache(true);
 }
 
+const CASE_VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+const CASE_VN_DOW_LABELS = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+let lastRenderedCaseDateGroups = [];
+
+function _toVnDateParts(tsSec) {
+    const num = Number(tsSec || 0);
+    if (!Number.isFinite(num) || num <= 0) {
+        return { key: 'unknown', dmy: '', dm: '', hms: '', dow: '' };
+    }
+    const d = new Date(num * 1000 + CASE_VN_OFFSET_MS);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mm = String(d.getUTCMinutes()).padStart(2, '0');
+    const ss = String(d.getUTCSeconds()).padStart(2, '0');
+    return {
+        key: `${y}-${m}-${day}`,
+        dmy: `${day}/${m}/${y}`,
+        dm: `${day}/${m}`,
+        hms: `${hh}:${mm}:${ss}`,
+        dow: CASE_VN_DOW_LABELS[d.getUTCDay()] || '',
+    };
+}
+
+function _getCaseActivityTs(c) {
+    return Number((c && (c.last_alert_ts || c.created_at_ts)) || 0);
+}
+
+function _extractCaseNum(idStr) {
+    const m = String(idStr || '').match(/(\d+)$/);
+    return m ? parseInt(m[1], 10) : 0;
+}
+
+function _formatCaseDateHeader(dateKey, todayKey, yesterdayKey) {
+    if (!dateKey || dateKey === 'unknown') {
+        return { primary: 'Không rõ ngày', sub: '', isToday: false };
+    }
+    const parts = dateKey.split('-');
+    const y = Number(parts[0] || 0);
+    const m = Number(parts[1] || 1);
+    const d = Number(parts[2] || 1);
+    const dmy = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+    if (dateKey === todayKey) {
+        return { primary: 'Hôm nay', sub: dmy, isToday: true };
+    }
+    if (dateKey === yesterdayKey) {
+        return { primary: 'Hôm qua', sub: dmy, isToday: false };
+    }
+    const dowIdx = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    return { primary: CASE_VN_DOW_LABELS[dowIdx] || dmy, sub: dmy, isToday: false };
+}
+
 function onCaseFilterChange() {
     casePage = 1;
+    renderCasesFromCache(true);
+}
+
+function onCaseDateFilterChange(val) {
+    const customInput = document.getElementById('case-filter-date-custom');
+    if (customInput) {
+        if (val === 'CUSTOM') {
+            customInput.classList.remove('hidden');
+            if (!customInput.value) {
+                customInput.value = _toVnDateParts(Date.now() / 1000).key;
+            }
+        } else {
+            customInput.classList.add('hidden');
+        }
+    }
+    casePage = 1;
+    renderCasesFromCache(true);
+}
+
+function toggleCaseDateGroup(dateKey, currentExpanded) {
+    if (!dateKey) return;
+    caseDateGroupToggles[dateKey] = !currentExpanded;
+    renderCasesFromCache(true);
+}
+
+function toggleAllCaseDateGroups() {
+    if (!Array.isArray(lastRenderedCaseDateGroups) || lastRenderedCaseDateGroups.length === 0) return;
+    const nowSec = Date.now() / 1000;
+    const todayKey = _toVnDateParts(nowSec).key;
+    const yesterdayKey = _toVnDateParts(nowSec - 86400).key;
+    const hasCollapsed = lastRenderedCaseDateGroups.some(g => !g.expanded);
+
+    if (hasCollapsed) {
+        lastRenderedCaseDateGroups.forEach(g => {
+            caseDateGroupToggles[g.key] = true;
+        });
+    } else {
+        const hasOlderThanRecent = lastRenderedCaseDateGroups.some(
+            g => g.key !== todayKey && g.key !== yesterdayKey
+        );
+        lastRenderedCaseDateGroups.forEach(g => {
+            if (hasOlderThanRecent) {
+                caseDateGroupToggles[g.key] = (g.key === todayKey || g.key === yesterdayKey);
+            } else {
+                caseDateGroupToggles[g.key] = false;
+            }
+        });
+    }
     renderCasesFromCache(true);
 }
 
@@ -370,18 +471,29 @@ function renderCasesList(cases, parentIncidents, force = false) {
     const statusFilter = (document.getElementById('case-filter-status')?.value || '').toUpperCase();
     const severityFilter = (document.getElementById('case-filter-severity')?.value || '').toUpperCase();
     const domainFilter = (document.getElementById('case-filter-domain')?.value || '').toUpperCase();
+    const dateFilter = (document.getElementById('case-filter-date')?.value || '').toUpperCase();
+    const customDate = (document.getElementById('case-filter-date-custom')?.value || '').trim();
     const searchQuery = (document.getElementById('case-search')?.value || '').trim().toLowerCase();
+
+    const nowSec = Date.now() / 1000;
+    const todayKey = _toVnDateParts(nowSec).key;
+    const yesterdayKey = _toVnDateParts(nowSec - 86400).key;
+    const sevenDaysAgoKey = _toVnDateParts(nowSec - 6 * 86400).key;
 
     const signature = JSON.stringify({
         st: statusFilter,
         sv: severityFilter,
         dm: domainFilter,
+        df: dateFilter,
+        dc: customDate,
+        tk: todayKey,
+        gt: caseDateGroupToggles,
         sq: searchQuery,
         pg: casePage,
         ps: casePageSize,
         piOpen: showParentIncidentsBar,
         pis: parentIncidents.map(p => `${p.id}:${p.updated_at}:${p.severity}:${(p.combined_timeline || []).length}`),
-        cs: cases.map(c => `${c.id}:${c.status}:${c.verdict}:${c.severity}:${c.alert_count}:${c.slm_calls}:${c.updated_at}:${c.parent_incident_id || ''}:${Boolean(c.analyst_note)}`)
+        cs: cases.map(c => `${c.id}:${c.status}:${c.verdict}:${c.severity}:${c.alert_count}:${c.slm_calls}:${c.updated_at}:${c.last_alert_ts || ''}:${c.parent_incident_id || ''}:${Boolean(c.analyst_note)}`)
     });
     if (!force && signature === lastCasesRenderSignature) return;
     const casesListEl = document.getElementById('cases-list-view') || document.getElementById('case-panel');
@@ -439,6 +551,13 @@ function renderCasesList(cases, parentIncidents, force = false) {
         if (statusFilter && String(c.status || '').toUpperCase() !== statusFilter) return false;
         if (severityFilter && String(c.severity || '').toUpperCase() !== severityFilter) return false;
         if (domainFilter && String(c.domain || '').toUpperCase() !== domainFilter) return false;
+        if (dateFilter) {
+            const actKey = _toVnDateParts(_getCaseActivityTs(c)).key;
+            if (dateFilter === 'TODAY' && actKey !== todayKey) return false;
+            if (dateFilter === 'YESTERDAY' && actKey !== yesterdayKey) return false;
+            if (dateFilter === 'LAST_7D' && (actKey === 'unknown' || actKey < sevenDaysAgoKey)) return false;
+            if (dateFilter === 'CUSTOM' && customDate && actKey !== customDate) return false;
+        }
         if (searchQuery) {
             const hay = [
                 c.id, c.title, c.src_ip, c.agent_id, c.agent_name,
@@ -449,63 +568,167 @@ function renderCasesList(cases, parentIncidents, force = false) {
         return true;
     });
 
+    filtered.sort((a, b) => {
+        const diff = _getCaseActivityTs(b) - _getCaseActivityTs(a);
+        if (diff !== 0) return diff;
+        return _extractCaseNum(b.id) - _extractCaseNum(a.id);
+    });
+
+    const dayTotals = Object.create(null);
+    filtered.forEach(c => {
+        const key = _toVnDateParts(_getCaseActivityTs(c)).key;
+        if (!dayTotals[key]) dayTotals[key] = { total: 0, open: 0, critical: 0 };
+        dayTotals[key].total += 1;
+        if (String(c.status || '').toUpperCase() !== 'CLOSED') dayTotals[key].open += 1;
+        if (String(c.severity || '').toUpperCase() === 'CRITICAL') dayTotals[key].critical += 1;
+    });
+
     const totalFiltered = filtered.length;
     const totalPages = Math.max(1, Math.ceil(totalFiltered / casePageSize));
     if (casePage > totalPages) casePage = totalPages;
     const startIdx = (casePage - 1) * casePageSize;
     const paged = filtered.slice(startIdx, startIdx + casePageSize);
 
+    const pagedGroups = [];
+    const pagedGroupMap = Object.create(null);
+    paged.forEach(c => {
+        const key = _toVnDateParts(_getCaseActivityTs(c)).key;
+        if (!pagedGroupMap[key]) {
+            pagedGroupMap[key] = { key, items: [] };
+            pagedGroups.push(pagedGroupMap[key]);
+        }
+        pagedGroupMap[key].items.push(c);
+    });
+
+    const hasTodayOrYesterdayOnPage = pagedGroups.some(g => g.key === todayKey || g.key === yesterdayKey);
+    const forceExpandByFilter = Boolean(searchQuery) || ['TODAY', 'YESTERDAY', 'CUSTOM'].includes(dateFilter);
+    const groupStates = pagedGroups.map((g, idx) => {
+        const defaultExpanded = forceExpandByFilter
+            || g.key === todayKey
+            || g.key === yesterdayKey
+            || (casePage === 1 && !hasTodayOrYesterdayOnPage && idx === 0);
+        const expanded = Object.prototype.hasOwnProperty.call(caseDateGroupToggles, g.key)
+            ? Boolean(caseDateGroupToggles[g.key])
+            : defaultExpanded;
+        return { key: g.key, items: g.items, expanded };
+    });
+    lastRenderedCaseDateGroups = groupStates.map(g => ({ key: g.key, expanded: g.expanded }));
+
+    const toggleAllBtn = document.getElementById('btn-toggle-all-case-dates');
+    if (toggleAllBtn) {
+        const anyCollapsed = groupStates.some(g => !g.expanded);
+        toggleAllBtn.disabled = groupStates.length === 0;
+        toggleAllBtn.innerHTML = anyCollapsed
+            ? `${renderIcon('chevrons-up-down', 'w-3.5 h-3.5')}<span>Mở hết ngày</span>`
+            : `${renderIcon('chevrons-down-up', 'w-3.5 h-3.5')}<span>Thu gọn ngày cũ</span>`;
+    }
+
     const tbody = document.getElementById('cases-table-body');
     if (tbody) {
         const scrollWrap = tbody.closest('.overflow-x-auto, .overflow-auto, .overflow-y-auto');
         preserveScrollTop(scrollWrap, () => {
-            if (paged.length === 0) {
+            if (groupStates.length === 0) {
                 tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-10 text-center text-muted-foreground">Không có hồ sơ Case nào khớp bộ lọc.</td></tr>';
             } else {
-                tbody.innerHTML = paged.map(c => {
-                    const statusBadge = c.status === 'CLOSED'
-                        ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-muted text-muted-foreground border border-border">Closed</span>'
-                        : '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">Open</span>';
-                    const domainChip = c.domain === 'NETWORK'
-                        ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25">NET</span>'
-                        : '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/25">EP</span>';
-                    const targetText = c.domain === 'NETWORK'
-                        ? `${escapeHtml(c.src_ip || 'unknown')} -> ${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')}`
-                        : `Agent ${escapeHtml(c.agent_id || '000')} (${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')})`;
-                    const alertCountNum = Number(c.alert_count || (c.incident_alerts || []).length || 0);
-                    const parentTag = c.parent_incident_id
-                        ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">${renderIcon('link-2', 'w-2.5 h-2.5')}${escapeHtml(c.parent_incident_id)}</span>`
+                tbody.innerHTML = groupStates.map(grp => {
+                    const hdr = _formatCaseDateHeader(grp.key, todayKey, yesterdayKey);
+                    const totals = dayTotals[grp.key] || { total: grp.items.length, open: 0, critical: 0 };
+                    const countLabel = grp.items.length < totals.total
+                        ? `hiển thị ${grp.items.length}/${totals.total} Cases`
+                        : `${totals.total} Case${totals.total > 1 ? 's' : ''}`;
+                    const openBadge = totals.open > 0
+                        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">${totals.open} Open</span>`
+                        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono text-muted-foreground bg-muted/60 border border-border">0 Open</span>`;
+                    const critBadge = totals.critical > 0
+                        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">${totals.critical} Critical</span>`
                         : '';
-                    const noteTag = c.analyst_note
-                        ? `<span title="Có ghi chú Analyst" class="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-300">${renderIcon('file-text', 'w-3 h-3')}</span>`
+                    const todayTag = hdr.isToday
+                        ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">LIVE</span>`
                         : '';
 
-                    return `
-                        <tr onclick="openCaseDetail('${escapeHtml(c.id)}', 'summary')">
-                            <td class="min-w-[260px]">
-                                <div class="flex items-center gap-2">
-                                    <span class="font-mono font-semibold text-foreground">${escapeHtml(c.id)}</span>
-                                    ${domainChip}
-                                    ${parentTag}
-                                    ${noteTag}
+                    const headerRowHtml = `
+                        <tr class="case-date-group-row${hdr.isToday ? ' is-today' : ''}" onclick="toggleCaseDateGroup('${escapeHtml(grp.key)}', ${grp.expanded ? 'true' : 'false'})" title="${grp.expanded ? 'Bấm để thu gọn ngày này' : 'Bấm để mở danh sách Case của ngày này'}">
+                            <td colspan="7">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                                        ${renderIcon(grp.expanded ? 'chevron-down' : 'chevron-right', 'w-4 h-4 text-muted-foreground')}
+                                        ${renderIcon('calendar', hdr.isToday ? 'w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400' : 'w-3.5 h-3.5 text-muted-foreground')}
+                                        <span class="text-xs font-semibold text-foreground">${escapeHtml(hdr.primary)}</span>
+                                        ${hdr.sub && hdr.sub !== hdr.primary ? `<span class="font-mono text-[11px] text-muted-foreground">${escapeHtml(hdr.sub)}</span>` : ''}
+                                        ${todayTag}
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-card text-foreground border border-border">${escapeHtml(countLabel)}</span>
+                                        ${openBadge}
+                                        ${critBadge}
+                                    </div>
+                                    <span class="text-[11px] text-muted-foreground">${grp.expanded ? 'Thu gọn' : 'Mở rộng'}</span>
                                 </div>
-                                <div class="text-xs text-foreground/90 font-medium mt-0.5 line-clamp-1">${escapeHtml(c.title || '')}</div>
                             </td>
-                            <td class="whitespace-nowrap">
-                                <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${getSeverityChipClass(c.severity)}">${escapeHtml(c.severity || 'LOW')}</span>
-                            </td>
-                            <td class="whitespace-nowrap">${statusBadge}</td>
-                            <td class="whitespace-nowrap">
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(c.verdict)}">${escapeHtml(c.verdict || 'UNKNOWN')}</span>
-                            </td>
-                            <td class="whitespace-nowrap font-mono text-foreground">
-                                <span class="font-semibold">${alertCountNum}</span>
-                                <span class="text-muted-foreground text-[11px]"> · SLM ${Number(c.slm_calls || 0)}</span>
-                            </td>
-                            <td class="font-mono text-[11px] text-muted-foreground max-w-[240px] truncate" title="${targetText}">${targetText}</td>
-                            <td class="whitespace-nowrap font-mono text-[11px] text-muted-foreground">${escapeHtml(c.updated_at || c.created_at || '')}</td>
                         </tr>
                     `;
+
+                    if (!grp.expanded) {
+                        return headerRowHtml;
+                    }
+
+                    const caseRowsHtml = grp.items.map(c => {
+                        const statusBadge = c.status === 'CLOSED'
+                            ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-muted text-muted-foreground border border-border">Closed</span>'
+                            : '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">Open</span>';
+                        const domainChip = c.domain === 'NETWORK'
+                            ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25">NET</span>'
+                            : '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/25">EP</span>';
+                        const targetText = c.domain === 'NETWORK'
+                            ? `${escapeHtml(c.src_ip || 'unknown')} -> ${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')}`
+                            : `Agent ${escapeHtml(c.agent_id || '000')} (${escapeHtml((c.victim_ips || []).slice(0, 2).join(', ') || 'N/A')})`;
+                        const alertCountNum = Number(c.alert_count || (c.incident_alerts || []).length || 0);
+                        const parentTag = c.parent_incident_id
+                            ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">${renderIcon('link-2', 'w-2.5 h-2.5')}${escapeHtml(c.parent_incident_id)}</span>`
+                            : '';
+                        const noteTag = c.analyst_note
+                            ? `<span title="Có ghi chú Analyst" class="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-300">${renderIcon('file-text', 'w-3 h-3')}</span>`
+                            : '';
+
+                        const actParts = _toVnDateParts(_getCaseActivityTs(c));
+                        const createdParts = _toVnDateParts(c.created_at_ts);
+                        const updatedDisplay = actParts.key !== 'unknown'
+                            ? `${actParts.dm} · ${actParts.hms}`
+                            : (c.updated_at || c.created_at || '');
+                        const openedDiffHtml = (actParts.key !== 'unknown' && createdParts.key !== 'unknown' && createdParts.key !== actParts.key)
+                            ? `<div class="text-[10px] text-muted-foreground/80">Mở: ${escapeHtml(createdParts.dm)}</div>`
+                            : '';
+
+                        return `
+                            <tr onclick="openCaseDetail('${escapeHtml(c.id)}', 'summary')">
+                                <td class="min-w-[260px]">
+                                    <div class="flex items-center gap-2">
+                                        <span class="font-mono font-semibold text-foreground">${escapeHtml(c.id)}</span>
+                                        ${domainChip}
+                                        ${parentTag}
+                                        ${noteTag}
+                                    </div>
+                                    <div class="text-xs text-foreground/90 font-medium mt-0.5 line-clamp-1">${escapeHtml(c.title || '')}</div>
+                                </td>
+                                <td class="whitespace-nowrap">
+                                    <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border ${getSeverityChipClass(c.severity)}">${escapeHtml(c.severity || 'LOW')}</span>
+                                </td>
+                                <td class="whitespace-nowrap">${statusBadge}</td>
+                                <td class="whitespace-nowrap">
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(c.verdict)}">${escapeHtml(c.verdict || 'UNKNOWN')}</span>
+                                </td>
+                                <td class="whitespace-nowrap font-mono text-foreground">
+                                    <span class="font-semibold">${alertCountNum}</span>
+                                    <span class="text-muted-foreground text-[11px]"> · SLM ${Number(c.slm_calls || 0)}</span>
+                                </td>
+                                <td class="font-mono text-[11px] text-muted-foreground max-w-[240px] truncate" title="${targetText}">${targetText}</td>
+                                <td class="whitespace-nowrap font-mono text-[11px] text-muted-foreground">
+                                    <div>${escapeHtml(updatedDisplay)}</div>
+                                    ${openedDiffHtml}
+                                </td>
+                            </tr>
+                        `;
+                    }).join('');
+
+                    return headerRowHtml + caseRowsHtml;
                 }).join('');
             }
         });
@@ -515,8 +738,9 @@ function renderCasesList(cases, parentIncidents, force = false) {
     if (pagEl) {
         const showFrom = totalFiltered === 0 ? 0 : startIdx + 1;
         const showTo = Math.min(totalFiltered, startIdx + paged.length);
+        const totalDayCount = Object.keys(dayTotals).length;
         pagEl.innerHTML = `
-            <div>Hiển thị <span class="font-mono font-semibold text-foreground">${showFrom}-${showTo}</span> / <span class="font-mono">${totalFiltered}</span> Cases</div>
+            <div>Hiển thị <span class="font-mono font-semibold text-foreground">${showFrom}-${showTo}</span> / <span class="font-mono">${totalFiltered}</span> Cases · <span class="font-mono">${totalDayCount}</span> ngày</div>
             <div class="flex items-center gap-1.5">
                 <button type="button" onclick="setCasePage(${casePage - 1})" ${casePage <= 1 ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:cursor-not-allowed transition">Trước</button>
                 <span class="px-2 font-mono">Trang ${casePage}/${totalPages}</span>
@@ -557,13 +781,31 @@ function _collectCaseIocs(c) {
         items.push({ kind, mispType, value: clean, context: context || '' });
     };
 
+    const hashTiMap = {};
+    (c.analysis_history || []).forEach(h => {
+        if (h && h.primary_hash && h.ti_summary) {
+            hashTiMap[String(h.primary_hash).toLowerCase()] = h.ti_summary;
+        }
+    });
+    (c.incident_alerts || []).forEach(a => {
+        if (a && a.primary_hash && a.ai_ti_summary) {
+            hashTiMap[String(a.primary_hash).toLowerCase()] = a.ai_ti_summary;
+        }
+    });
+
     if (c.src_ip) pushItem('Attacker IP', 'ip-src', c.src_ip, 'Network source');
     (c.victim_ips || []).forEach(v => pushItem('Victim IP', null, v, `Target host (${c.domain || 'CASE'})`));
-    (c.seen_hashes || []).forEach(h => pushItem('File Hash', h.length === 32 ? 'md5' : 'sha256', h, c.ti_summary || 'Observed hash'));
+    (c.seen_hashes || []).forEach(h => {
+        const specificTi = hashTiMap[String(h || '').toLowerCase()];
+        pushItem('File Hash', h.length === 32 ? 'md5' : 'sha256', h, specificTi || c.ti_summary || 'Observed hash');
+    });
     (c.incident_alerts || []).forEach(a => {
         if (a.file_path) pushItem('File Path', null, a.file_path, `FIM ${a.event_type || 'event'} (${a.alert_id || ''})`);
         if (a.process_name) pushItem('Process', null, a.process_name, a.process_id ? `PID ${a.process_id}` : 'Execution');
-        if (a.primary_hash) pushItem('File Hash', a.primary_hash.length === 32 ? 'md5' : 'sha256', a.primary_hash, a.title || '');
+        if (a.primary_hash) {
+            const specificTi = a.ai_ti_summary || hashTiMap[String(a.primary_hash || '').toLowerCase()];
+            pushItem('File Hash', a.primary_hash.length === 32 ? 'md5' : 'sha256', a.primary_hash, specificTi || a.title || '');
+        }
     });
     (c.mitre_tags || c.seen_mitre_ids || []).forEach(m => pushItem('MITRE ATT&CK', null, m, 'Attack technique'));
     return items;
@@ -581,7 +823,11 @@ function renderCaseDetail(c, parentIncidents, force = false) {
     }
 
     const alerts = (c.incident_alerts || []).slice();
-    const matchingDecisions = (cachedTacticalDecisions || []).filter(d => d.case_id === c.id || (Array.isArray(d.linked_case_ids) && d.linked_case_ids.includes(c.id)));
+    const matchingDecisions = (cachedTacticalDecisions || []).filter(d =>
+        d.case_id === c.id
+        || d.source_case_id === c.id
+        || (Array.isArray(d.control_cases) && d.control_cases.includes(c.id))
+    );
     const attachedRooms = _getOpenRoomsForCase(c.id);
     const { matched: matchedAssets, extraIps } = _collectCaseAssets(c);
     const iocRows = _collectCaseIocs(c);
@@ -592,15 +838,20 @@ function renderCaseDetail(c, parentIncidents, force = false) {
         status: c.status,
         severity: c.severity,
         verdict: c.verdict,
+        isAnalyzing: Boolean(c.is_analyzing),
         updated: c.updated_at,
+        slmCalls: Number(c.slm_calls || 0),
+        historyLen: (c.analysis_history || []).length,
+        summaryLen: (c.summary || '').length,
+        tiSummary: c.ti_summary || '',
         note: c.analyst_note || '',
         draftSaved: existingDraft?.savedAt || '',
         draftErr: existingDraft?.error || '',
-        alerts: alerts.map(a => `${a.alert_id}:${a.triage_status}:${a.note || ''}:${(a.tags || []).join(',')}`),
+        alerts: alerts.map(a => `${a.alert_id}:${a.triage_status}:${a.ai_verdict || ''}:${a.note || ''}:${(a.tags || []).join(',')}`),
         graph: c.attack_graph ? `${c.attack_graph.generated_at}:${c.attack_graph.generated_at_alert_count}` : '',
         rel: (c.related_case_ids || []).join(','),
         rooms: attachedRooms.map(r => `${r.id}:${r.name || ''}:${r.status || ''}`).join(','),
-        decCount: matchingDecisions.length,
+        decs: matchingDecisions.map(d => `${d.id}:${d.status}:${d.pending_revert_proposal ? 'P' : ''}`).join(','),
         assetCount: matchedAssets.length
     });
     if (!force && sig === lastCaseDetailRenderSignature) return;
@@ -611,6 +862,10 @@ function renderCaseDetail(c, parentIncidents, force = false) {
     if (topTitle && activeView === 'cases') topTitle.textContent = `Cases / ${c.id}`;
 
     const isClosed = c.status === 'CLOSED';
+    const isAnalyzing = Boolean(c.is_analyzing);
+    const replayBtnHtml = isAnalyzing
+        ? `<button type="button" disabled title="AI đang phân tích Case này..." class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-medium opacity-60 cursor-not-allowed">${renderIcon('refresh-cw', 'w-3.5 h-3.5 animate-spin')}<span>Đang phân tích...</span></button>`
+        : `<button type="button" onclick="replayCase('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition">${renderIcon('refresh-cw', 'w-3.5 h-3.5')}<span>Replay AI</span></button>`;
     const roomBtnHtml = attachedRooms.length > 0
         ? [
             ...attachedRooms.map(r => `<button type="button" onclick="openRoomForCase('${escapeHtml(r.id)}')" title="${escapeHtml(r.name || r.id)}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-medium transition">${renderIcon('siren', 'w-3.5 h-3.5')}<span>Mở ${escapeHtml(r.id)}</span></button>`),
@@ -652,7 +907,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
 
     let tabBodyHtml = '';
     if (activeCaseTab === 'summary') {
-        tabBodyHtml = _renderCaseSummaryTab(c, existingDraft);
+        tabBodyHtml = _renderCaseSummaryTab(c, existingDraft, matchingDecisions);
     } else if (activeCaseTab === 'alerts') {
         tabBodyHtml = _renderCaseAlertsTab(c, alerts);
     } else if (activeCaseTab === 'assets') {
@@ -698,10 +953,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
 
                 <div class="flex flex-wrap items-center gap-2">
                     ${roomBtnHtml}
-                    <button type="button" onclick="replayCase('${escapeHtml(c.id)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium transition">
-                        ${renderIcon('refresh-cw', 'w-3.5 h-3.5')}
-                        <span>Replay AI</span>
-                    </button>
+                    ${replayBtnHtml}
                     ${statusActionBtn}
                 </div>
             </div>
@@ -713,6 +965,7 @@ function renderCaseDetail(c, parentIncidents, force = false) {
                     <div class="flex flex-wrap items-center gap-2">
                         <span class="px-2.5 py-0.5 rounded-full text-xs font-medium border ${isClosed ? 'bg-muted text-muted-foreground border-border' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'}">${isClosed ? 'Closed' : 'Open'}</span>
                         <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border ${getVerdictChipClass(c.verdict)}">${escapeHtml(c.verdict || 'UNKNOWN')}</span>
+                        ${isAnalyzing ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300">${renderIcon('loader-2', 'w-3 h-3 animate-spin')}<span>AI đang phân tích...</span></span>` : ''}
                     </div>
                 </div>
 
@@ -749,7 +1002,102 @@ function renderCaseDetail(c, parentIncidents, force = false) {
     }
 }
 
-function _renderCaseSummaryTab(c, existingDraft) {
+function _renderSlmAnalysisHistoryCard(history) {
+    if (!Array.isArray(history) || history.length <= 1) return '';
+    const rowsHtml = history.slice().reverse().map((item, idx) => {
+        const seqNum = Number(item.seq || (history.length - idx));
+        const targetText = item.file_path || item.process_name || item.title || 'Alert evaluation';
+        return `
+            <div class="rounded-md border border-border/80 bg-background/50 p-3 space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                        <span class="font-mono text-[11px] font-bold text-muted-foreground">#${seqNum}</span>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(item.verdict)}">${escapeHtml(item.verdict || 'UNKNOWN')}</span>
+                        ${item.alert_id ? `<span class="font-mono text-[11px] text-cyan-700 dark:text-cyan-300">${escapeHtml(item.alert_id)}</span>` : ''}
+                    </div>
+                    <span class="font-mono text-[11px] text-muted-foreground">${escapeHtml(item.time || '')}</span>
+                </div>
+                <div class="text-xs font-mono text-foreground/90 break-all">${escapeHtml(targetText)}</div>
+                ${item.ti_summary ? `<div class="text-[11px] font-mono text-muted-foreground break-words">${escapeHtml(item.ti_summary)}</div>` : ''}
+                ${item.endpoint_response ? `<div class="text-[11px] text-emerald-700 dark:text-emerald-300">${escapeHtml(item.endpoint_response)}</div>` : ''}
+                ${item.summary ? `
+                <details class="pt-1">
+                    <summary class="cursor-pointer text-[11px] text-cyan-700 dark:text-cyan-300 hover:underline">Xem báo cáo chi tiết lượt #${seqNum}</summary>
+                    <div class="mt-2 max-h-60 overflow-y-auto rounded border border-border/60 bg-card p-2.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words">${escapeHtml(item.summary)}</div>
+                </details>` : ''}
+            </div>
+        `;
+    }).join('');
+
+    return `
+        <div class="rounded-lg border border-border bg-card p-4 space-y-3">
+            <div class="flex items-center justify-between border-b border-border/70 pb-2">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Lịch sử phân tích theo từng lượt SLM (${history.length} lượt)</h3>
+                <span class="text-[11px] text-muted-foreground">Tóm tắt chính ở trên neo theo mức nặng nhất</span>
+            </div>
+            <div class="space-y-2.5">${rowsHtml}</div>
+        </div>
+    `;
+}
+
+function _renderCaseActiveControlsCard(caseId, matchingDecisions = []) {
+    const decs = (matchingDecisions || []).slice();
+    const pendCnt = decs.filter(d => d.status === 'ACTIVE' && d.pending_revert_proposal).length;
+    const actCnt = decs.filter(d => d.status === 'ACTIVE').length;
+
+    const bodyHtml = decs.length === 0
+        ? '<div class="text-xs text-muted-foreground">Chưa có Active Control nào gắn với Case này.</div>'
+        : `<div class="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">${decs.map(d => {
+            const meta = typeof _getDecisionStatusMeta === 'function'
+                ? _getDecisionStatusMeta(d)
+                : { badgeHtml: `<span class="font-mono text-[10px]">${escapeHtml(d.status || '')}</span>` };
+            const titleTxt = typeof _formatDecisionShortTitle === 'function'
+                ? _formatDecisionShortTitle(d)
+                : `${d.action_type || ''} · ${d.target || ''}`;
+            const isOrigin = d.source_case_id === caseId || d.case_id === caseId;
+            return `
+                <button type="button" onclick="openControlDecision('${escapeHtml(d.id)}')" class="w-full text-left rounded-md border border-border bg-muted/25 hover:bg-muted/55 hover:border-cyan-500/45 px-2.5 py-2 transition flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1 space-y-0.5">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="font-mono text-[11px] font-bold text-amber-700 dark:text-amber-300">${escapeHtml(d.id)}</span>
+                            <span class="px-1.5 py-0.2 rounded text-[9px] font-mono border ${isOrigin ? 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border-cyan-500/25' : 'bg-muted text-muted-foreground border-border'}">${isOrigin ? 'gốc' : 'tham chiếu'}</span>
+                        </div>
+                        <div class="text-[11px] font-medium text-foreground truncate">${escapeHtml(titleTxt)}</div>
+                    </div>
+                    <div class="shrink-0 flex items-center gap-1">
+                        ${meta.badgeHtml}
+                        ${renderIcon('arrow-up-right', 'w-3 h-3 text-muted-foreground')}
+                    </div>
+                </button>
+            `;
+        }).join('')}</div>`;
+
+    const summaryPill = pendCnt > 0
+        ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40">${pendCnt} chờ duyệt</span>`
+        : `<span class="text-[11px] font-mono text-muted-foreground">${actCnt} active / ${decs.length}</span>`;
+
+    const jumpAllBtn = decs.length > 0
+        ? `<button type="button" onclick="openControlsForCase('${escapeHtml(caseId)}')" class="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline"><span>Xem Controls</span>${renderIcon('external-link', 'w-3 h-3')}</button>`
+        : '';
+
+    return `
+        <div class="rounded-lg border ${pendCnt > 0 ? 'border-amber-500/45' : 'border-border'} bg-card p-4 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground inline-flex items-center gap-1.5">
+                    ${renderIcon('scale', 'w-3.5 h-3.5 text-amber-500')}
+                    <span>Active Controls &amp; Approvals</span>
+                </h3>
+                <div class="flex items-center gap-2">
+                    ${summaryPill}
+                    ${jumpAllBtn}
+                </div>
+            </div>
+            ${bodyHtml}
+        </div>
+    `;
+}
+
+function _renderCaseSummaryTab(c, existingDraft, matchingDecisions = []) {
     const draftText = existingDraft ? existingDraft.text : (c.analyst_note || '');
     const isDirty = Boolean(existingDraft?.dirty);
     const errText = existingDraft?.error || '';
@@ -772,9 +1120,11 @@ function _renderCaseSummaryTab(c, existingDraft) {
         `<span class="px-2 py-0.5 rounded-md text-[11px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">${escapeHtml(act)}</span>`
     ).join(' ');
 
+    const historyCardHtml = _renderSlmAnalysisHistoryCard(c.analysis_history);
+
     return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div class="lg:col-span-7">
+            <div class="lg:col-span-7 space-y-4">
                 <div class="rounded-lg border border-border bg-card p-4 flex flex-col gap-2.5">
                     <div class="flex items-center justify-between border-b border-border/70 pb-2">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">AI Investigation Summary</h3>
@@ -783,9 +1133,12 @@ function _renderCaseSummaryTab(c, existingDraft) {
                     <div id="case-ai-summary-scroll" data-case-id="${escapeHtml(c.id)}" class="max-h-[460px] lg:max-h-[540px] overflow-y-auto pr-2 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words">${escapeHtml(c.summary || 'Chưa có tóm tắt phân tích từ Qwen AI.')}</div>
                     ${actionsList ? `<div class="pt-2 border-t border-border/70 flex flex-wrap items-center gap-1.5"><span class="text-[11px] text-muted-foreground mr-1">SOAR Actions:</span>${actionsList}</div>` : ''}
                 </div>
+                ${historyCardHtml}
             </div>
 
             <div class="lg:col-span-5 space-y-4">
+                ${matchingDecisions.length > 0 ? _renderCaseActiveControlsCard(c.id, matchingDecisions) : ''}
+
                 <div class="rounded-lg border border-border bg-card p-4 space-y-3">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground inline-flex items-center gap-1.5">
@@ -808,6 +1161,8 @@ function _renderCaseSummaryTab(c, existingDraft) {
                     <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground border-b border-border/70 pb-2">Threat Intelligence Context</h3>
                     <div class="max-h-48 overflow-y-auto pr-1 text-xs font-mono text-foreground/90 whitespace-pre-wrap break-words">${escapeHtml(c.ti_summary || 'Chưa ghi nhận kết quả Threat Intelligence cho Case này.')}</div>
                 </div>
+
+                ${matchingDecisions.length === 0 ? _renderCaseActiveControlsCard(c.id, matchingDecisions) : ''}
 
                 ${escList ? `
                 <div class="rounded-lg border border-border bg-card p-4 space-y-2">
@@ -848,6 +1203,7 @@ function _renderCaseAlertsTab(c, alerts) {
                     <div class="flex flex-wrap items-center gap-1.5">
                         <span class="font-mono font-semibold text-blue-600 dark:text-cyan-300">${escapeHtml(fallbackId)}</span>
                         <span class="px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border font-mono text-[10px]">Rule ${escapeHtml(a.rule_id || '?')}</span>
+                        ${a.ai_verdict ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${getVerdictChipClass(a.ai_verdict)}">${escapeHtml(a.ai_verdict)}</span>` : ''}
                         ${noteIcon}
                     </div>
                     <div class="text-xs font-medium text-foreground mt-0.5">${escapeHtml(a.title || 'Security Alert')}</div>
@@ -1104,7 +1460,7 @@ function _renderCaseTimelineTab(c, alerts, matchingDecisions) {
         const jumpHtml = ev.alertId
             ? `<button type="button" onclick="openAlertDetail('${escapeHtml(ev.alertId)}', { view: 'cases', caseId: '${escapeHtml(c.id)}', tab: 'timeline' })" class="text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline">Xem Alert</button>`
             : (ev.decisionId
-                ? `<button type="button" onclick="openDecisionInRoom('${escapeHtml(ev.decisionId)}', '${escapeHtml(ev.roomId)}', '${escapeHtml(c.id)}')" class="text-[11px] font-medium text-amber-600 dark:text-amber-300 hover:underline">Xem trong Room</button>`
+                ? `<button type="button" onclick="openControlDecision('${escapeHtml(ev.decisionId)}')" class="text-[11px] font-medium text-amber-600 dark:text-amber-300 hover:underline">Xem trong Controls</button>`
                 : '');
         return `
             <div class="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-xs">

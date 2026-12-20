@@ -496,6 +496,38 @@ def evaluate_llm_action_safety(
             )
             return False, reason
 
+        if ctx.get("is_empty_hash"):
+            reason = (
+                "Từ chối Wazuh AR [SAFETY GATE]: Tệp rỗng 0 byte (empty file hash) "
+                "không có payload độc hại, không được phép kích hoạt hay khóa cô lập Endpoint."
+            )
+            record_guardrail_event(
+                rule_code="GRD_EMPTY_FILE_ACTION",
+                tool=fn_name,
+                action=act or "unknown",
+                target=f"{ag_res}|{file_path}" if file_path else ag_res,
+                reason=reason,
+                caller="llm_auto",
+                case_id=case_id,
+            )
+            return False, reason
+
+        if act == "keep_isolated" and ctx.get("is_pure_static_fim"):
+            reason = (
+                "Từ chối Wazuh AR [SAFETY GATE]: Sự kiện là FIM tĩnh thuần túy (chưa có bằng chứng tiến trình thực thi). "
+                "Theo chính sách 2 pha, chỉ giữ cách ly tệp và gọi 'release_isolation' để tạo đề xuất gỡ cô lập mạng (chờ xác nhận), không khóa cứng 'keep_isolated' chỉ dựa trên tên tệp."
+            )
+            record_guardrail_event(
+                rule_code="GRD_STATIC_FIM_NO_EXECUTION",
+                tool=fn_name,
+                action=act,
+                target=f"{ag_res}|{file_path}" if file_path else ag_res,
+                reason=reason,
+                caller="llm_auto",
+                case_id=case_id,
+            )
+            return False, reason
+
         if act == "quarantine_file" and not file_path:
             reason = "Từ chối Wazuh AR: Thiếu đường dẫn file cần cách ly."
             record_guardrail_event(
@@ -526,6 +558,21 @@ def evaluate_llm_action_safety(
         if act in ("release_isolation", "keep_isolated"):
             ep_rec = (STATE.get("endpoint_containment") or {}).get(ag_res) or {}
             iso_status = str(ep_rec.get("isolation_status") or "").strip().upper()
+            if act == "release_isolation" and iso_status == "ISOLATED (LOCKED)":
+                reason = (
+                    f"Từ chối Wazuh AR [SAFETY GATE]: Agent {ag_res} đã bị khóa cô lập mức cao nhất "
+                    f"('ISOLATED (LOCKED)'), không được phép tự động mở cô lập mạng ('release_isolation')."
+                )
+                record_guardrail_event(
+                    rule_code="GRD_MONOTONIC_ISOLATION_LOCK",
+                    tool=fn_name,
+                    action=act,
+                    target=f"{ag_res}|{file_path}" if file_path else ag_res,
+                    reason=reason,
+                    caller="llm_auto",
+                    case_id=case_id,
+                )
+                return False, reason
             phase1_executed = bool(ctx.get("phase1_executed", False))
             if not phase1_executed and iso_status not in ISOLATED_STATES:
                 reason = (

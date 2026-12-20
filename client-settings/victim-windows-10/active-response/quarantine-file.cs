@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace WazuhActiveResponse
@@ -12,6 +13,39 @@ namespace WazuhActiveResponse
     {
         private static readonly string DefaultLogPath = @"C:\Program Files (x86)\ossec-agent\active-response\active-responses.log";
         private static readonly string DefaultQuarantineDir = @"C:\Program Files (x86)\ossec-agent\quarantine";
+
+        private static readonly HashSet<string> ProtectedProcessNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "system",
+            "idle",
+            "registry",
+            "smss",
+            "csrss",
+            "wininit",
+            "winlogon",
+            "services",
+            "lsass",
+            "lsaiso",
+            "svchost",
+            "sshd",
+            "wazuh-agent",
+            "wazuh-execd",
+            "ossec-agent",
+            "explorer",
+            "dwm",
+            "conhost",
+            "cmd",
+            "powershell",
+            "pwsh",
+            "taskhostw",
+            "sihost",
+            "runtimebroker",
+            "spoolsv",
+            "searchindexer",
+            "msmpeng",
+            "audiodg",
+            "fontdrvhost",
+        };
 
         private static string GetLogPath()
         {
@@ -122,13 +156,142 @@ namespace WazuhActiveResponse
         private static string ComputeSha256(string path)
         {
             using (var sha = SHA256.Create())
-            using (var stream = File.OpenRead(path))
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 byte[] hash = sha.ComputeHash(stream);
                 var sb = new StringBuilder(hash.Length * 2);
                 foreach (byte b in hash) sb.AppendFormat("{0:x2}", b);
                 return sb.ToString();
             }
+        }
+
+        private static int TerminateLockingProcessesForPath(string resolvedTarget)
+        {
+            string normTarget;
+            try
+            {
+                normTarget = Path.GetFullPath(resolvedTarget);
+            }
+            catch
+            {
+                return 0;
+            }
+
+            string procBase = Path.GetFileNameWithoutExtension(normTarget);
+            if (string.IsNullOrWhiteSpace(procBase) || ProtectedProcessNames.Contains(procBase))
+            {
+                return 0;
+            }
+
+            int currentPid = Process.GetCurrentProcess().Id;
+            int killedCount = 0;
+            foreach (Process p in Process.GetProcessesByName(procBase))
+            {
+                try
+                {
+                    if (p.Id <= 4 || p.Id == currentPid) continue;
+                    string procPath = "";
+                    try
+                    {
+                        if (p.MainModule != null)
+                        {
+                            procPath = Path.GetFullPath(p.MainModule.FileName);
+                        }
+                    }
+                    catch
+                    {
+                        procPath = "";
+                    }
+
+                    if (!string.IsNullOrEmpty(procPath) && string.Equals(procPath, normTarget, StringComparison.OrdinalIgnoreCase))
+                    {
+                        p.Kill();
+                        p.WaitForExit(2000);
+                        killedCount++;
+                        LogAr(string.Format("TERMINATED locking process PID={0} ({1}) for {2}", p.Id, procBase, resolvedTarget));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogAr(string.Format("WARNING unable to terminate PID={0} ({1}): {2}", p.Id, procBase, ex.Message));
+                }
+                finally
+                {
+                    p.Dispose();
+                }
+            }
+            return killedCount;
+        }
+
+        private static void TryClearReadOnlyAttribute(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                FileAttributes attr = File.GetAttributes(path);
+                if ((attr & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(path, attr & ~FileAttributes.ReadOnly);
+                    LogAr(string.Format("INFO cleared ReadOnly attribute on '{0}' prior to move", path));
+                }
+            }
+            catch (Exception ex)
+            {
+                LogAr(string.Format("WARNING unable to clear ReadOnly on '{0}': {1}", path, ex.Message));
+            }
+        }
+
+        private static bool MoveFileWithLockRecovery(string resolvedTarget, string dest)
+        {
+            // Terminate processes executing from the target path BEFORE File.Move so intra-volume NTFS moves cannot leave malware running in RAM.
+            TerminateLockingProcessesForPath(resolvedTarget);
+            TryClearReadOnlyAttribute(resolvedTarget);
+
+            for (int attempt = 1; attempt <= 5; attempt++)
+            {
+                try
+                {
+                    File.Move(resolvedTarget, dest);
+                    if (File.Exists(dest) && !File.Exists(resolvedTarget))
+                    {
+                        return true;
+                    }
+                    LogAr(string.Format(
+                        "ERROR File.Move verification failed for '{0}' -> '{1}' (source still present or destination missing)",
+                        resolvedTarget,
+                        dest
+                    ));
+                    return false;
+                }
+                catch (IOException ex)
+                {
+                    TerminateLockingProcessesForPath(resolvedTarget);
+                    TryClearReadOnlyAttribute(resolvedTarget);
+                    if (attempt == 5)
+                    {
+                        LogAr(string.Format("ERROR File.Move locked/failed (IOException) for '{0}': {1}", resolvedTarget, ex.Message));
+                        return false;
+                    }
+                    Thread.Sleep(250);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    TerminateLockingProcessesForPath(resolvedTarget);
+                    TryClearReadOnlyAttribute(resolvedTarget);
+                    if (attempt == 5)
+                    {
+                        LogAr(string.Format("ERROR File.Move access denied/locked (UnauthorizedAccessException) for '{0}': {1}", resolvedTarget, ex.Message));
+                        return false;
+                    }
+                    Thread.Sleep(250);
+                }
+                catch (Exception ex)
+                {
+                    LogAr(string.Format("ERROR File.Move failed for '{0}': {1}", resolvedTarget, ex.Message));
+                    return false;
+                }
+            }
+            return false;
         }
 
         private static void RunIcacls(string args)
@@ -222,7 +385,10 @@ namespace WazuhActiveResponse
             string sha256 = ComputeSha256(resolvedTarget);
             FileAttributes origAttr = File.GetAttributes(resolvedTarget);
 
-            File.Move(resolvedTarget, dest);
+            if (!MoveFileWithLockRecovery(resolvedTarget, dest))
+            {
+                return 0;
+            }
             RunIcacls(string.Format("\"{0}\" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F", dest));
 
             var meta = new Dictionary<string, object>

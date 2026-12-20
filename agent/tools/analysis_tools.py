@@ -27,10 +27,31 @@ CONTEXT_SCHEMA = {
     }
 }
 
+def _decode_base64_bytes(raw_bytes: bytes) -> str:
+    """Decode raw Base64 payload bytes cleanly, supporting PowerShell UTF-16LE commands."""
+    if raw_bytes.startswith(b"\xff\xfe"):
+        return raw_bytes[2:].decode("utf-16-le", errors="ignore")
+    if raw_bytes.startswith(b"\xfe\xff"):
+        return raw_bytes[2:].decode("utf-16-be", errors="ignore")
+    if len(raw_bytes) >= 4 and len(raw_bytes) % 2 == 0:
+        odd_bytes = raw_bytes[1::2]
+        even_bytes = raw_bytes[0::2]
+        zero_odd = odd_bytes.count(0)
+        zero_even = even_bytes.count(0)
+        if zero_odd >= max(2, int(len(odd_bytes) * 0.6)) and zero_even == 0:
+            return raw_bytes.decode("utf-16-le", errors="ignore")
+    return raw_bytes.decode("utf-8", errors="ignore")
+
+
 @register_tool(DECODE_SCHEMA)
 def tool_decode_base64(encoded_str: str):
     try:
-        decoded = base64.b64decode(encoded_str).decode("utf-8", errors="ignore")
+        clean_b64 = (encoded_str or "").strip()
+        pad_len = (-len(clean_b64)) % 4
+        if pad_len:
+            clean_b64 += "=" * pad_len
+        raw_bytes = base64.b64decode(clean_b64)
+        decoded = _decode_base64_bytes(raw_bytes)
         log_event("TOOL", f"Giải mã Base64 kết quả: {decoded[:100]}")
         return f"Noi dung giai ma: {decoded}"
     except Exception as e:

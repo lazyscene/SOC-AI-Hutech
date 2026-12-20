@@ -1,15 +1,19 @@
 import os
 import re
+import copy
 import json
 import threading
 from datetime import datetime
+from typing import Optional
 from fastapi import APIRouter, Body
 from fastapi.responses import HTMLResponse
-from web.state import STATE, save_persistent_state
+from web.state import STATE, save_persistent_state, format_vn_time
+from core.finding_engine import ensure_case_findings
 from tools.firewall_tools import clear_all_pfsense_blocks, tool_unblock_firewall_ip, sync_pfsense_blocklist
 from core.misp_vault import get_ioc_records, add_ioc_record, fetch_open_misp_feeds
 from core.case_manager import (
     _CASE_LOCK,
+    _ensure_case_alert_ids_locked,
     close_expired_cases,
     ensure_all_case_alert_ids,
     get_case_by_id,
@@ -162,16 +166,53 @@ def patch_alert(alert_id: str, payload: dict = Body(default={})):
         "message": msg,
     }
 
+@router.get("/api/cases/{case_id}/findings")
+def get_case_findings(case_id: str):
+    close_expired_cases()
+    clean_id = str(case_id or "").strip()
+    with _CASE_LOCK:
+        case_obj = get_case_by_id(clean_id)
+        if not case_obj:
+            return {
+                "success": False,
+                "case_id": clean_id,
+                "findings": [],
+                "pending_finding_queue": [],
+                "total": 0,
+                "message": f"Không tìm thấy Case {case_id}.",
+            }
+        _ensure_case_alert_ids_locked(case_obj)
+        ensure_case_findings(case_obj, format_ts_fn=format_vn_time)
+        case_id_val = case_obj.get("id", clean_id)
+        findings = copy.deepcopy([f for f in (case_obj.get("findings") or []) if isinstance(f, dict)])
+        pending_q = copy.deepcopy([q for q in (case_obj.get("pending_finding_queue") or []) if isinstance(q, dict)])
+    return {
+        "success": True,
+        "case_id": case_id_val,
+        "findings": findings,
+        "pending_finding_queue": pending_q,
+        "total": len(findings),
+    }
+
+
 @router.post("/api/cases/{case_id}/replay")
-def replay_case(case_id: str):
-    from core.controller import replay_case_alerts
-    case_obj = get_case_by_id(case_id)
-    if not case_obj:
-        return {"success": False, "message": f"Không tìm thấy Case {case_id}."}
-    if not case_obj.get("incident_alerts"):
-        return {"success": False, "message": f"Case {case_id} chưa có alert gốc để replay."}
-    threading.Thread(target=replay_case_alerts, args=(case_id,), daemon=True).start()
-    return {"success": True, "message": f"Đã kích hoạt Replay phân tích lại {case_id} từ {len(case_obj['incident_alerts'])} alerts gốc."}
+def replay_case(case_id: str, payload: Optional[dict] = Body(default=None)):
+    from core.controller import try_start_case_replay
+    body = payload if isinstance(payload, dict) else {}
+    raw_fid = body.get("finding_id")
+    finding_id = str(raw_fid).strip() or None if raw_fid is not None else None
+    ok, busy, msg = try_start_case_replay(case_id, finding_id=finding_id)
+    return {"success": ok, "busy": busy, "message": msg}
+
+
+@router.post("/api/cases/{case_id}/findings/{finding_id}/replay")
+def replay_case_finding(case_id: str, finding_id: str):
+    from core.controller import try_start_case_replay
+    clean_fid = str(finding_id or "").strip()
+    if not clean_fid:
+        return {"success": False, "busy": False, "message": "Thiếu finding_id hợp lệ để replay Finding."}
+    ok, busy, msg = try_start_case_replay(case_id, finding_id=clean_fid)
+    return {"success": ok, "busy": busy, "message": msg}
 
 @router.get("/api/cases/{case_id}/graph")
 def get_case_graph(case_id: str):
@@ -253,6 +294,7 @@ def remove_contingency_room(room_id: str):
         "success": ok,
         "message": msg,
         "rooms": overview["rooms"],
+        "decisions": overview["decisions"],
     }
 
 
@@ -291,6 +333,31 @@ def send_room_message(room_id: str, payload: dict):
         "room": room,
         "message": msg,
         "rooms": overview["rooms"],
+    }
+
+
+@router.get("/api/decisions")
+def list_decisions():
+    close_expired_cases()
+    overview = get_contingency_rooms_overview()
+    return {
+        "decisions": overview["decisions"],
+        "audit_logs": list(STATE.get("control_audit_logs", []))[:100],
+    }
+
+
+@router.post("/api/decisions")
+def execute_global_decision(payload: dict):
+    room_id = str(payload.get("room_id") or "").strip() if isinstance(payload, dict) else ""
+    ok, res_obj, msg = create_and_execute_decision(room_id, payload)
+    overview = get_contingency_rooms_overview()
+    return {
+        "success": ok,
+        "decision": res_obj.get("decision") if isinstance(res_obj, dict) else None,
+        "room": res_obj.get("room") if isinstance(res_obj, dict) else None,
+        "message": msg,
+        "rooms": overview["rooms"],
+        "decisions": overview["decisions"],
     }
 
 

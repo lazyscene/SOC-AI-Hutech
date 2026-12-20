@@ -1,0 +1,118 @@
+<#
+.SYNOPSIS
+    Chuan bi va chay mo phong tan cong T1059.001 + FIM tren Victim Windows 10 (Agent 003).
+    Hoan toan vo hai (su dung lab_beacon.cs tu bien dich).
+
+.EXAMPLE
+    .\setup_and_run_windows_demo.ps1 -Prepare
+    .\setup_and_run_windows_demo.ps1 -Prepare -AutoRegisterMisp -SocUrl "http://192.168.171.34:8080"
+    .\setup_and_run_windows_demo.ps1 -RunAttack
+#>
+[CmdletBinding()]
+param(
+    [switch]$Prepare,
+    [switch]$RunAttack,
+    [switch]$AutoRegisterMisp,
+    [string]$SocUrl = "http://192.168.171.34:8080",
+    [string]$StagingDir = "C:\LabStaging",
+    [string]$DownloadDir = "C:\Users\victim2\Downloads",
+    [string]$DroppedFileName = "invoice_beacon.exe"
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$SourceCs = Join-Path $ScriptDir "lab_beacon.cs"
+$BeaconExe = Join-Path $StagingDir "lab_beacon.exe"
+$DroppedExe = Join-Path $DownloadDir $DroppedFileName
+
+function Find-CscCompiler {
+    $candidates = @(
+        (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+        (Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    )
+    foreach ($p in $candidates) {
+        if (Test-Path $p) { return $p }
+    }
+    throw "Khong tim thay csc.exe (.NET Framework 4.x). Vui long kiem tra C:\Windows\Microsoft.NET."
+}
+
+if (-not $Prepare -and -not $RunAttack) {
+    Write-Host "Vui long chon -Prepare hoac -RunAttack." -ForegroundColor Yellow
+    Write-Host "Vi du:"
+    Write-Host "  .\setup_and_run_windows_demo.ps1 -Prepare -AutoRegisterMisp"
+    Write-Host "  .\setup_and_run_windows_demo.ps1 -RunAttack"
+    exit 1
+}
+
+if ($Prepare) {
+    if (-not (Test-Path $SourceCs)) {
+        throw "Khong tim thay $SourceCs (hay dat lab_beacon.cs cung thu muc voi script nay)."
+    }
+    if (-not (Test-Path $StagingDir)) {
+        New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
+    }
+    if (-not (Test-Path $DownloadDir)) {
+        New-Item -ItemType Directory -Path $DownloadDir -Force | Out-Null
+    }
+
+    $csc = Find-CscCompiler
+    Write-Host "[*] Bien dich lab_beacon.cs -> $BeaconExe ..." -ForegroundColor Cyan
+    & $csc /nologo /optimize+ /out:"$BeaconExe" "$SourceCs"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $BeaconExe)) {
+        throw "Bien dich lab_beacon.exe that bai."
+    }
+
+    $sha256 = (Get-FileHash -Path $BeaconExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Host "[+] Da tao file : $BeaconExe" -ForegroundColor Green
+    Write-Host "[+] SHA-256     : $sha256" -ForegroundColor Green
+
+    if ($AutoRegisterMisp) {
+        $payload = @{
+            value = $sha256
+            type = "sha256"
+            comment = "Trojan.Lab.BeaconC2 (Atomic T1059.001 Demo)"
+            threat_level = "High"
+        } | ConvertTo-Json
+
+        try {
+            $resp = Invoke-RestMethod -Uri "$SocUrl/api/misp" -Method Post -ContentType "application/json" -Body $payload -TimeoutSec 10
+            Write-Host "[+] Da nap SHA-256 vao MISP Vault ($SocUrl): $($resp.message)" -ForegroundColor Green
+        } catch {
+            Write-Warning "Khong goi duoc $SocUrl/api/misp ($($_.Exception.Message)). Hay nap thu cong tren Web GUI tab MISP."
+        }
+    } else {
+        Write-Host ""
+        Write-Host "Buoc tiep theo: Mo SOC Web GUI ($SocUrl) -> tab MISP Vault -> Them IOC:" -ForegroundColor Yellow
+        Write-Host "  Type        : sha256"
+        Write-Host "  Value       : $sha256"
+        Write-Host "  Threat Name : Trojan.Lab.BeaconC2"
+    }
+}
+
+if ($RunAttack) {
+    if (-not (Test-Path $BeaconExe)) {
+        throw "Chua co $BeaconExe. Hay chay '.\setup_and_run_windows_demo.ps1 -Prepare' truoc."
+    }
+
+    # Copy ra Downloads va khoi chay truc tiep chinh tep invoice_beacon.exe do (mo hinh 1 tep duy nhat).
+    # Wazuh Phase 1 se goi !kill-process truoc !quarantine-file, dong thoi quarantine-file.exe tu xu ly
+    # nha khoa handle neu tien trinh van dang chay truoc khi di chuyen & khoa ACL icacls.
+    $innerCmd = "Copy-Item -Path '$BeaconExe' -Destination '$DroppedExe' -Force; Start-Process -FilePath '$DroppedExe'"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($innerCmd))
+
+    Write-Host "============================================================" -ForegroundColor Cyan
+    Write-Host " [MAN 3] Thuc thi T1059.001 PowerShell EncodedCommand" -ForegroundColor Cyan
+    Write-Host " Lenh goc   : $innerCmd"
+    Write-Host " Base64     : $encoded"
+    Write-Host "============================================================" -ForegroundColor Cyan
+
+    Start-Process -FilePath "powershell.exe" -ArgumentList @(
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-EncodedCommand", $encoded
+    )
+
+    Write-Host "[+] Da kich hoat! Hay quan sat cua so LAB BEACON SIMULATOR & SOC Web GUI." -ForegroundColor Green
+}

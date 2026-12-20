@@ -522,13 +522,33 @@ class TestFimAndTiIntegration(unittest.TestCase):
         cmds_called = [call.args[1] for call in mock_ar.call_args_list]
         self.assertIn("!quarantine-file", cmds_called)
         self.assertIn("!isolate-endpoint", cmds_called)
-        self.assertIn("!unisolate-endpoint", cmds_called)
+        self.assertNotIn("!unisolate-endpoint", cmds_called)
 
         containment = STATE["endpoint_containment"].get("002", {})
-        self.assertEqual(containment.get("isolation_status"), "UNISOLATED (FILE QUARANTINED)")
+        self.assertEqual(containment.get("isolation_status"), "TEMP_ISOLATED")
         self.assertTrue(containment.get("file_quarantined"))
         self.assertEqual(containment.get("quarantined_file"), "/tmp/eicar_test.php")
-        self.assertIn("Đã mở cô lập mạng", STATE["decisions"][0]["endpoint_response"])
+        self.assertIn("Chờ xác nhận", STATE["decisions"][0]["endpoint_response"])
+
+        iso_dec = next(
+            d for d in STATE["tactical_decisions"]
+            if d.get("control_key") == "ENDPOINT_ISOLATION:002" and d.get("status") == "ACTIVE"
+        )
+        self.assertIsNotNone(iso_dec.get("pending_revert_proposal"))
+        self.assertEqual(iso_dec["pending_revert_proposal"].get("proposed_by"), "AI_SOAR")
+
+        # Khi SOC Commander duyệt đề xuất -> lúc này mới dispatch !unisolate-endpoint và giữ cách ly file
+        ok_rev, rev_res, _ = revert_tactical_decision(
+            iso_dec["id"],
+            reason="SOC Commander xác nhận tệp đã cách ly an toàn, mở cô lập mạng",
+            actor="SOC Commander",
+        )
+        self.assertTrue(ok_rev)
+        self.assertEqual(rev_res["decision"]["status"], "REVERTED")
+        cmds_after = [call.args[1] for call in mock_ar.call_args_list]
+        self.assertIn("!unisolate-endpoint", cmds_after)
+        self.assertEqual(STATE["endpoint_containment"]["002"].get("isolation_status"), "UNISOLATED (FILE QUARANTINED)")
+        self.assertTrue(STATE["endpoint_containment"]["002"].get("file_quarantined"))
 
     @patch("core.controller.call_ollama")
     @patch("tools.wazuh_tools.dispatch_wazuh_ar")
@@ -1860,6 +1880,619 @@ class TestCaseManagement(unittest.TestCase):
             q_drifted = next(d for d in ov_drift["decisions"] if d["id"] == q_dec["id"])
             self.assertEqual(q_drifted["status"], "REVERTED")
             self.assertEqual(q_drifted["drift_status"], "DRIFT_FILE_RESTORED")
+
+    def test_wazuh_ar_ttl_never_auto_reverts_only_proposes_for_human_confirm(self):
+        """pfSense BLOCK_IP giữ TTL auto-revert 3600s; Wazuh AR mặc định TTL=0 và nếu có TTL hết hạn chỉ tạo pending_revert_proposal chờ người xác nhận."""
+        from tools.wazuh_tools import tool_wazuh_endpoint_response
+
+        ensure_default_rooms()
+        ensure_default_assets()
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        win_file = r"C:\Users\victim2\Downloads\report_ttl.exe"
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch), \
+             patch("tools.firewall_tools.tool_block_firewall_ip", return_value="Blocked OK"), \
+             patch("tools.firewall_tools.tool_unblock_firewall_ip", return_value="Unblocked OK"):
+            # 1. Chính sách TTL mặc định
+            c_ep = ingest_alert_into_case({
+                "source": "Wazuh EDR",
+                "level": 12,
+                "title": "Backdoor on 002",
+                "agent_id": "002",
+                "agent_name": "ubuntu-web",
+                "victim_ip": "192.168.214.10",
+            })["case"]
+            tool_wazuh_endpoint_response(agent_id="002", action="keep_isolated", reason="Reverse shell", case_id=c_ep["id"])
+            finalize_case_analysis(
+                c_ep["id"],
+                verdict="TRUE POSITIVE",
+                summary_text="Isolated 002",
+                endpoint_response="Phase 2: Giữ khóa cô lập mạng",
+            )
+            attach_case_to_room("ROOM-0001", c_ep["id"])
+
+            iso_002 = next(
+                d for d in STATE["tactical_decisions"]
+                if d.get("control_key") == "ENDPOINT_ISOLATION:002" and d.get("status") == "ACTIVE"
+            )
+            self.assertEqual(iso_002["ttl_seconds"], 0)
+            self.assertIsNone(iso_002.get("expires_at_ts"))
+
+            ok_man_iso, res_man_iso, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "ISOLATE_ENDPOINT",
+                "target": "003",
+                "reason": "Cô lập thủ công agent 003",
+            })
+            self.assertTrue(ok_man_iso)
+            self.assertEqual(res_man_iso["decision"]["ttl_seconds"], 0)
+            self.assertIsNone(res_man_iso["decision"].get("expires_at_ts"))
+
+            ok_blk, res_blk, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "BLOCK_IP",
+                "target": "192.168.63.245",
+                "reason": "Chặn IP tấn công pfSense",
+            })
+            self.assertTrue(ok_blk)
+            blk_id = res_blk["decision"]["id"]
+            self.assertEqual(res_blk["decision"]["ttl_seconds"], 3600)
+            self.assertIsNotNone(res_blk["decision"].get("expires_at_ts"))
+
+            # 2. ISOLATE_ENDPOINT có TTL=60 khi hết hạn CHỈ tạo pending_revert_proposal, KHÔNG tự mở khóa
+            ok_ttl_iso, res_ttl_iso, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "ISOLATE_ENDPOINT",
+                "target": "002",
+                "case_id": c_ep["id"],
+                "reason": "Đặt thời hạn rà soát 60s",
+                "ttl_seconds": 60,
+            })
+            self.assertTrue(ok_ttl_iso)
+            iso_dec_id = res_ttl_iso["decision"]["id"]
+            self.assertEqual(iso_dec_id, iso_002["id"])
+
+            live_iso = next(d for d in STATE["tactical_decisions"] if d["id"] == iso_dec_id)
+            live_iso["expires_at_ts"] = time.time() - 5.0
+            dispatched.clear()
+
+            ov_1 = get_contingency_rooms_overview()
+            iso_after_1 = next(d for d in ov_1["decisions"] if d["id"] == iso_dec_id)
+            self.assertEqual(iso_after_1["status"], "ACTIVE")
+            self.assertEqual(STATE["endpoint_containment"]["002"]["isolation_status"], "ISOLATED (LOCKED)")
+            self.assertFalse(any(cmd == "!unisolate-endpoint" for _, cmd, _ in dispatched))
+            self.assertIsNotNone(iso_after_1.get("pending_revert_proposal"))
+            self.assertEqual(iso_after_1["pending_revert_proposal"]["proposed_by"], "ttl-scheduler")
+
+            prop_audits_1 = [
+                a for a in STATE["control_audit_logs"]
+                if a.get("action") == "REVERT_PROPOSED" and a.get("decision_id") == iso_dec_id and a.get("actor") == "ttl-scheduler"
+            ]
+            self.assertEqual(len(prop_audits_1), 1)
+            room_1 = next(r for r in ov_1["rooms"] if r["id"] == "ROOM-0001")
+            review_msgs_1 = [m for m in room_1.get("messages", []) if m.get("decision_id") == iso_dec_id and "[TTL REVIEW]" in m.get("text", "")]
+            self.assertEqual(len(review_msgs_1), 1)
+
+            # Gọi overview lần 2 không được sinh trùng audit/tin nhắn
+            ov_2 = get_contingency_rooms_overview()
+            prop_audits_2 = [
+                a for a in STATE["control_audit_logs"]
+                if a.get("action") == "REVERT_PROPOSED" and a.get("decision_id") == iso_dec_id and a.get("actor") == "ttl-scheduler"
+            ]
+            room_2 = next(r for r in ov_2["rooms"] if r["id"] == "ROOM-0001")
+            review_msgs_2 = [m for m in room_2.get("messages", []) if m.get("decision_id") == iso_dec_id and "[TTL REVIEW]" in m.get("text", "")]
+            self.assertEqual(len(prop_audits_2), 1)
+            self.assertEqual(len(review_msgs_2), 1)
+
+            # Con người từ chối đề xuất -> xóa proposal & expires_at_ts đã qua, giữ ACTIVE, không tự đề xuất lại
+            ok_rej, rej_res, _ = reject_revert_proposal(iso_dec_id, reason="Vẫn đang điều tra trên 002")
+            self.assertTrue(ok_rej)
+            self.assertIsNone(rej_res["decision"].get("pending_revert_proposal"))
+            self.assertIsNone(rej_res["decision"].get("expires_at_ts"))
+            ov_3 = get_contingency_rooms_overview()
+            iso_after_3 = next(d for d in ov_3["decisions"] if d["id"] == iso_dec_id)
+            self.assertEqual(iso_after_3["status"], "ACTIVE")
+            self.assertIsNone(iso_after_3.get("pending_revert_proposal"))
+            self.assertEqual(STATE["endpoint_containment"]["002"]["isolation_status"], "ISOLATED (LOCKED)")
+
+            # 3. QUARANTINE_FILE đặt TTL=60 khi hết hạn KHÔNG gọi !restore-file mà chỉ tạo đề xuất; xác nhận thủ công mới khôi phục
+            ok_q, res_q, _ = create_and_execute_decision("ROOM-0001", {
+                "action_type": "QUARANTINE_FILE",
+                "target": f"003|{win_file}",
+                "reason": "Cách ly file nghi vấn 60s rà soát",
+                "ttl_seconds": 60,
+            })
+            self.assertTrue(ok_q)
+            q_id = res_q["decision"]["id"]
+            live_q = next(d for d in STATE["tactical_decisions"] if d["id"] == q_id)
+            live_q["expires_at_ts"] = time.time() - 5.0
+            dispatched.clear()
+
+            ov_q = get_contingency_rooms_overview()
+            q_after = next(d for d in ov_q["decisions"] if d["id"] == q_id)
+            self.assertEqual(q_after["status"], "ACTIVE")
+            self.assertFalse(any(cmd == "!restore-file" for _, cmd, _ in dispatched))
+            self.assertIn(win_file, STATE["endpoint_containment"]["003"]["quarantined_files"])
+            self.assertIsNotNone(q_after.get("pending_revert_proposal"))
+            self.assertEqual(q_after["pending_revert_proposal"]["proposed_by"], "ttl-scheduler")
+
+            ok_rev_q, rev_q_res, _ = revert_tactical_decision(
+                q_id,
+                reason="Con người xác nhận khôi phục sau hết hạn rà soát TTL",
+                actor="SOC Commander",
+            )
+            self.assertTrue(ok_rev_q)
+            self.assertEqual(rev_q_res["decision"]["status"], "REVERTED")
+            self.assertIn(("003", "!restore-file", ["restore", win_file]), dispatched)
+            self.assertNotIn(win_file, STATE["endpoint_containment"]["003"]["quarantined_files"])
+
+            # 4. pfSense BLOCK_IP hết hạn VẪN tự động gỡ chặn như cũ
+            live_blk = next(d for d in STATE["tactical_decisions"] if d["id"] == blk_id)
+            live_blk["expires_at_ts"] = time.time() - 5.0
+            ov_blk = get_contingency_rooms_overview()
+            blk_after = next(d for d in ov_blk["decisions"] if d["id"] == blk_id)
+            self.assertEqual(blk_after["status"], "REVERTED")
+            self.assertTrue(blk_after.get("expired"))
+            self.assertEqual(blk_after.get("reverted_by"), "ttl-scheduler")
+            self.assertNotIn("192.168.63.245", STATE["stats"]["blocked_ips"])
+
+    def test_decode_base64_supports_powershell_utf16le_and_utf8(self):
+        """tool_decode_base64 giải mã sạch cả chuỗi UTF-16LE của PowerShell -EncodedCommand lẫn UTF-8."""
+        import base64
+        from tools.analysis_tools import tool_decode_base64
+
+        ps_cmd = r"Copy-Item 'C:\LabStaging\lab_beacon.exe' 'C:\Users\victim2\Downloads\invoice_beacon.exe'"
+        b64_utf16 = base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
+        res_utf16 = tool_decode_base64(b64_utf16)
+        self.assertIn(ps_cmd, res_utf16)
+        self.assertNotIn("\x00", res_utf16)
+
+        utf8_cmd = "whoami && id"
+        b64_utf8 = base64.b64encode(utf8_cmd.encode("utf-8")).decode("ascii").rstrip("=")
+        res_utf8 = tool_decode_base64(b64_utf8)
+        self.assertIn(utf8_cmd, res_utf8)
+
+    def test_phase1_kills_before_quarantine_and_infers_executable_name(self):
+        """Phase 1 chạy !kill-process trước !quarantine-file; tự suy tên .exe nếu FIM chưa có PID, bỏ qua file không thực thi."""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        win_exe = r"C:\Users\victim2\Downloads\invoice_beacon.exe"
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch):
+            res_exe = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=win_exe,
+                reason="Running malicious exe",
+            )
+        self.assertTrue(res_exe["executed"])
+        self.assertEqual(res_exe["killed_process"], "invoice_beacon.exe")
+        self.assertEqual(
+            [cmd for _, cmd, _ in dispatched],
+            ["!kill-process", "!quarantine-file", "!isolate-endpoint"],
+        )
+        self.assertEqual(dispatched[0][2], ["kill", "invoice_beacon.exe"])
+
+        dispatched.clear()
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch):
+            res_txt = execute_phase1_fast_containment(
+                agent_id="002",
+                agent_name="victim-linux-server",
+                victim_ip="192.168.214.10",
+                file_path="/tmp/static_note.txt",
+                reason="Static non-executable file",
+            )
+        self.assertTrue(res_txt["executed"])
+        self.assertIsNone(res_txt["killed_process"])
+        self.assertEqual(
+            [cmd for _, cmd, _ in dispatched],
+            ["!quarantine-file", "!isolate-endpoint"],
+        )
+
+    def test_phase1_prioritizes_executable_file_over_protected_parent_process(self):
+        """Phase 1 luôn ưu tiên suy diễn tên file .exe để kill, không bị PID powershell.exe (Rule 92203) che mất."""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch), \
+             patch("tools.wazuh_tools.time.sleep") as mock_sleep:
+            res = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=r"C:\Users\victim2\Downloads\nc.exe",
+                process_name=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                process_id="5908",
+                reason="PowerShell dropped nc.exe",
+                case_id="CASE-0099",
+            )
+
+        self.assertTrue(res["executed"])
+        self.assertEqual(res["killed_process"], "nc.exe")
+        self.assertEqual(
+            [cmd for _, cmd, _ in dispatched],
+            ["!kill-process", "!quarantine-file", "!isolate-endpoint"],
+        )
+        self.assertEqual(dispatched[0][2], ["kill", "nc.exe"])
+        mock_sleep.assert_called_once()
+
+    def test_phase1_skips_protected_process_without_executable_and_kills_non_protected_pid(self):
+        """Không bắn !kill-process vào tiến trình bảo vệ khi thiếu file .exe, vẫn kill PID tiến trình lạ."""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        dispatched = []
+
+        def fake_dispatch(agent_id, command, arguments=None):
+            dispatched.append((agent_id, command, list(arguments or [])))
+            return True, f"Wazuh AR '{command}' OK"
+
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch), \
+             patch("tools.wazuh_tools.time.sleep") as mock_sleep:
+            res_protected = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=None,
+                process_name="powershell.exe",
+                process_id="5908",
+                reason="Suspicious PowerShell PID only",
+            )
+        self.assertTrue(res_protected["executed"])
+        self.assertIsNone(res_protected["killed_process"])
+        self.assertEqual([cmd for _, cmd, _ in dispatched], ["!isolate-endpoint"])
+        mock_sleep.assert_not_called()
+
+        dispatched.clear()
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", side_effect=fake_dispatch), \
+             patch("tools.wazuh_tools.time.sleep"):
+            res_custom = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=None,
+                process_name="beacon.exe",
+                process_id="4200",
+                reason="Suspicious custom process PID",
+            )
+        self.assertTrue(res_custom["executed"])
+        self.assertEqual(res_custom["killed_process"], "4200")
+        self.assertEqual([cmd for _, cmd, _ in dispatched], ["!kill-process", "!isolate-endpoint"])
+        self.assertEqual(dispatched[0][2], ["kill", "4200"])
+
+    def test_extract_hashes_and_metadata_reads_sysmon_target_filename(self):
+        """extract_hashes_and_metadata đọc fallback data.win.eventdata.targetFilename cho Sysmon Event ID 11 (92203/92213)."""
+        from watchers.tailers import extract_hashes_and_metadata
+
+        sysmon_e11 = {
+            "rule": {"id": "92203", "level": 6, "groups": ["sysmon", "sysmon_eid11_detections", "windows"]},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                        "processId": "5908",
+                        "targetFilename": r"C:\Users\victim2\Downloads\invoice_beacon.exe",
+                    }
+                }
+            },
+        }
+        primary_hash, file_hashes, file_path, event_type = extract_hashes_and_metadata(sysmon_e11, "")
+        self.assertIsNone(primary_hash)
+        self.assertEqual(file_hashes, [])
+        self.assertEqual(file_path, r"C:\Users\victim2\Downloads\invoice_beacon.exe")
+        self.assertIsNone(event_type)
+
+    def test_windows_sysmon_noise_suppression_and_full_log_extraction(self):
+        """Chặn vòng lặp 92043 của Wazuh AR & nhiễu Windows Update 92219, đồng thời giữ nhạy tấn công thật và trích commandLine cho 92057."""
+        from watchers.tailers import process_alert_event, last_alert_time
+
+        last_alert_time.clear()
+
+        # 1. Self-triggered Rule 92043 from isolate-endpoint.exe under SYSTEM -> suppressed
+        ar_loop_alert = {
+            "id": "win-ar-loop-1",
+            "rule": {"id": "92043", "level": 10, "groups": ["sysmon", "sysmon_eid1_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\System32\\netsh.exe",
+                        "commandLine": r'\"C:\\Windows\\system32\\netsh.exe\" advfirewall firewall add rule name=\"WazuhIso_Allow_Wazuh_Out\"',
+                        "parentImage": r"C:\\Program Files (x86)\\ossec-agent\\active-response\\bin\\isolate-endpoint.exe",
+                        "parentUser": r"NT AUTHORITY\\SYSTEM",
+                        "user": r"NT AUTHORITY\\SYSTEM",
+                        "processId": "5500",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_ar = process_alert_event(ar_loop_alert)
+            self.assertIsNone(res_ar)
+            mock_thread.assert_not_called()
+
+        # 2. Real attacker running netsh from cmd.exe as victim2 -> MUST still trigger & populate full_log
+        attacker_netsh_alert = {
+            "id": "win-atk-netsh-1",
+            "rule": {"id": "92043", "level": 10, "groups": ["sysmon", "sysmon_eid1_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\System32\\netsh.exe",
+                        "commandLine": r'\"C:\\Windows\\system32\\netsh.exe\" advfirewall set allprofiles state off',
+                        "parentImage": r"C:\\Windows\\System32\\cmd.exe",
+                        "parentUser": r"DESKTOP-5KLST79\\victim2",
+                        "user": r"DESKTOP-5KLST79\\victim2",
+                        "processId": "6100",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_atk = process_alert_event(attacker_netsh_alert)
+            self.assertIsNotNone(res_atk)
+            mock_thread.assert_called_once()
+            self.assertIn("advfirewall set allprofiles state off", res_atk.full_log)
+            self.assertIn("ParentImage=C:\\Windows\\System32\\cmd.exe", res_atk.full_log)
+
+        # 3. Benign Windows Update DLL in SoftwareDistribution\Download by svchost under SYSTEM -> suppressed
+        wu_noise_alert = {
+            "id": "win-wu-1",
+            "rule": {"id": "92219", "level": 6, "groups": ["sysmon", "sysmon_eid11_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\system32\\svchost.exe",
+                        "targetFilename": r"C:\\Windows\\SoftwareDistribution\\Download\\916aee6a\\UpdateAgent.dll",
+                        "user": r"NT AUTHORITY\\SYSTEM",
+                        "processId": "1192",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_wu = process_alert_event(wu_noise_alert)
+            self.assertIsNone(res_wu)
+            mock_thread.assert_not_called()
+
+        # 4. Suspicious DLL drop into C:\Windows\Temp by powershell as victim2 -> MUST still trigger
+        evil_dll_alert = {
+            "id": "win-evil-dll-1",
+            "rule": {"id": "92217", "level": 6, "groups": ["sysmon", "sysmon_eid11_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                        "targetFilename": r"C:\\Windows\\Temp\\evil.dll",
+                        "user": r"DESKTOP-5KLST79\\victim2",
+                        "processId": "7001",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_evil_dll = process_alert_event(evil_dll_alert)
+            self.assertIsNotNone(res_evil_dll)
+            mock_thread.assert_called_once()
+            self.assertEqual(res_evil_dll.file_path, r"C:\Windows\Temp\evil.dll")
+
+        # 5. Rule 92057 EncodedCommand (with IP inside commandLine) -> full_log populated, src_ip stays "unknown"
+        b64_payload = "RwBlAHQALQBTAGUAcgB2AGkAYwBlAA=="
+        enc_cmd_alert = {
+            "id": "win-92057-1",
+            "full_log": None,
+            "rule": {"id": "92057", "level": 12, "groups": ["sysmon", "sysmon_eid1_detections", "windows"]},
+            "agent": {"id": "003", "name": "victim-windows-10", "ip": "192.168.45.17"},
+            "data": {
+                "win": {
+                    "eventdata": {
+                        "image": r"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                        "commandLine": f'\\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\\" -EncodedCommand {b64_payload} # 192.168.63.99',
+                        "parentImage": r"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                        "user": r"DESKTOP-5KLST79\\victim2",
+                        "processId": "3920",
+                    }
+                }
+            },
+        }
+        with patch("watchers.tailers.threading.Thread") as mock_thread:
+            res_enc = process_alert_event(enc_cmd_alert)
+            self.assertIsNotNone(res_enc)
+            mock_thread.assert_called_once()
+            self.assertIn(f"-EncodedCommand {b64_payload}", res_enc.full_log)
+            self.assertEqual(res_enc.src_ip, "unknown")
+            self.assertIsNone(enc_cmd_alert["full_log"])
+
+    def test_dispatch_wazuh_ar_retry_and_fail_closed(self):
+        """dispatch_wazuh_ar retry 1 lần khi timeout tạm thời và trả False thật khi thất bại / 1707 / thiếu token."""
+        import requests as req_lib
+        from tools.wazuh_tools import dispatch_wazuh_ar
+
+        # 1. Thiếu JWT token -> False (không fail-open)
+        with patch("tools.wazuh_tools.get_wazuh_jwt_token", return_value=None), \
+             patch("tools.wazuh_tools.time.sleep"):
+            ok_tok, msg_tok = dispatch_wazuh_ar("003", "!quarantine-file", ["quarantine", r"C:\Users\victim2\Desktop\nc.exe"])
+        self.assertFalse(ok_tok)
+        self.assertIn("Không xác thực được", msg_tok)
+
+        # 2. Timeout lần 1, HTTP 200 lần 2 -> True
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {"error": 0, "data": {"total_affected_items": 1, "failed_items": []}}
+        with patch.dict(os.environ, {"SOC_WAZUH_AR_RETRIES": "1", "SOC_WAZUH_AR_RETRY_DELAY_SEC": "0"}), \
+             patch("tools.wazuh_tools.get_wazuh_jwt_token", return_value="jwt-ok"), \
+             patch("tools.wazuh_tools.requests.put", side_effect=[req_lib.Timeout("Read timed out"), ok_resp]) as mock_put, \
+             patch("tools.wazuh_tools.time.sleep"):
+            ok_retry, msg_retry = dispatch_wazuh_ar("003", "!kill-process", ["kill", "nc.exe"])
+        self.assertTrue(ok_retry)
+        self.assertEqual(mock_put.call_count, 2)
+        self.assertIn("đã gửi thực thi", msg_retry)
+
+        # 3. Timeout cả 2 lần -> False
+        with patch.dict(os.environ, {"SOC_WAZUH_AR_RETRIES": "1", "SOC_WAZUH_AR_RETRY_DELAY_SEC": "0"}), \
+             patch("tools.wazuh_tools.get_wazuh_jwt_token", return_value="jwt-ok"), \
+             patch("tools.wazuh_tools.requests.put", side_effect=req_lib.Timeout("Read timed out")) as mock_put:
+            ok_to, msg_to = dispatch_wazuh_ar("003", "!quarantine-file", ["quarantine", r"C:\Users\victim2\Desktop\nc.exe"])
+        self.assertFalse(ok_to)
+        self.assertEqual(mock_put.call_count, 2)
+        self.assertIn("Timeout/Kết nối", msg_to)
+
+        # 4. Agent disconnected (1707) -> False ngay, không retry
+        resp_1707 = MagicMock(status_code=400)
+        resp_1707.json.return_value = {"error": 1, "data": {"total_affected_items": 0, "failed_items": [{"error": {"code": 1707}}]}}
+        with patch.dict(os.environ, {"SOC_WAZUH_AR_RETRIES": "1", "SOC_WAZUH_AR_RETRY_DELAY_SEC": "0"}), \
+             patch("tools.wazuh_tools.get_wazuh_jwt_token", return_value="jwt-ok"), \
+             patch("tools.wazuh_tools.requests.put", return_value=resp_1707) as mock_put:
+            ok_disc, msg_disc = dispatch_wazuh_ar("003", "!isolate-endpoint", ["temp-isolate", "192.168.45.17"])
+        self.assertFalse(ok_disc)
+        self.assertEqual(mock_put.call_count, 1)
+        self.assertIn("1707", msg_disc)
+
+    def test_phase1_fail_closed_and_honest_preventive_log_wording(self):
+        """Phase 1 không báo cách ly/kill giả khi API timeout và phân biệt log phòng ngừa .exe vs PID thật."""
+        from tools.wazuh_tools import execute_phase1_fast_containment
+
+        STATE["endpoint_containment"].clear()
+        STATE["reasoning_stream"].clear()
+
+        # 1. Toàn bộ lệnh AR fail -> executed=False, isolation_status=FAILED, log WARNING (không log ACTION)
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(False, "Lỗi Wazuh AR (Timeout/Kết nối): Read timed out")), \
+             patch("tools.wazuh_tools.time.sleep"):
+            res_fail = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=r"C:\Users\victim2\Desktop\nc.exe",
+                reason="Test API timeout",
+                case_id="CASE-9001",
+            )
+        self.assertFalse(res_fail["executed"])
+        self.assertFalse(res_fail["file_quarantined"])
+        self.assertIsNone(res_fail["quarantined_file"])
+        self.assertIsNone(res_fail["killed_process"])
+        self.assertEqual(res_fail["isolation_status"], "FAILED")
+        self.assertEqual(len(res_fail["failed_steps"]), 3)
+        self.assertEqual(STATE["endpoint_containment"]["003"]["quarantined_files"], [])
+        self.assertEqual(STATE["endpoint_containment"]["003"]["killed_processes"], [])
+        stream = list(STATE["reasoning_stream"])
+        self.assertTrue(any(e["type"] == "WARNING" and "CONTAIN FAILED" in e["message"] for e in stream))
+        self.assertFalse(any(e["type"] == "ACTION" for e in stream))
+
+        # 2. Thành công thả tĩnh nc.exe (không có PID) -> log 'kiểm tra/dừng phòng ngừa'
+        STATE["endpoint_containment"].clear()
+        STATE["reasoning_stream"].clear()
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(True, "OK")), \
+             patch("tools.wazuh_tools.time.sleep"):
+            res_static = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=r"C:\Users\victim2\Desktop\nc.exe",
+                reason="Static nc.exe drop",
+                case_id="CASE-9002",
+            )
+        self.assertTrue(res_static["executed"])
+        action_msgs_static = [e["message"] for e in STATE["reasoning_stream"] if e["type"] == "ACTION"]
+        self.assertTrue(any("kiểm tra/dừng phòng ngừa 'nc.exe'" in m for m in action_msgs_static))
+        self.assertFalse(any("dừng tiến trình 'nc.exe'" in m for m in action_msgs_static))
+
+        # 3. Thành công có PID thực thi -> log 'dừng tiến trình'
+        STATE["endpoint_containment"].clear()
+        STATE["reasoning_stream"].clear()
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(True, "OK")), \
+             patch("tools.wazuh_tools.time.sleep"):
+            res_pid = execute_phase1_fast_containment(
+                agent_id="003",
+                agent_name="victim-windows-10",
+                victim_ip="192.168.45.17",
+                file_path=r"C:\Users\victim2\Downloads\beacon.exe",
+                process_name="beacon.exe",
+                process_id="4455",
+                reason="Active beacon",
+                case_id="CASE-9003",
+            )
+        self.assertTrue(res_pid["executed"])
+        action_msgs_pid = [e["message"] for e in STATE["reasoning_stream"] if e["type"] == "ACTION"]
+        self.assertTrue(any("dừng tiến trình '4455'" in m for m in action_msgs_pid))
+
+    def test_phase2_and_human_gate_fail_closed_when_ar_fails(self):
+        """Phase 2 release/keep_isolated và Human Gate revert không lật trạng thái giả khi Wazuh AR lỗi."""
+        from core.contingency_room import revert_tactical_decision
+        from tools.wazuh_tools import tool_wazuh_endpoint_response
+
+        reset_safety_rate_limits()
+        STATE["endpoint_containment"].clear()
+        STATE["tactical_decisions"].clear()
+        STATE["contingency_rooms"].clear()
+
+        STATE["endpoint_containment"]["003"] = {
+            "agent_id": "003",
+            "agent_name": "victim-windows-10",
+            "victim_ip": "192.168.45.17",
+            "phase": "PHASE_2_COMPLETED",
+            "isolation_status": "ISOLATED (LOCKED)",
+            "file_quarantined": True,
+            "quarantined_file": r"C:\Users\victim2\Downloads\nc.exe",
+            "quarantined_files": [r"C:\Users\victim2\Downloads\nc.exe"],
+            "killed_processes": [],
+        }
+        STATE["contingency_rooms"].append({"id": "ROOM-0001", "name": "Room 1", "messages": [], "case_ids": []})
+        STATE["tactical_decisions"].append({
+            "id": "DEC-9001",
+            "control_key": "ENDPOINT_ISOLATION:003",
+            "room_id": "ROOM-0001",
+            "case_id": "CASE-9001",
+            "source_case_id": "CASE-9001",
+            "action_type": "ISOLATE_ENDPOINT",
+            "target": "003",
+            "status": "ACTIVE",
+            "reversible": True,
+            "control_cases": ["CASE-9001"],
+            "audit_trail": [],
+        })
+
+        with patch("tools.wazuh_tools.dispatch_wazuh_ar", return_value=(False, "Lỗi Wazuh AR (Timeout/Kết nối): Read timed out")):
+            rel_res = tool_wazuh_endpoint_response(
+                agent_id="003",
+                action="release_isolation",
+                reason="Test unisolate fail",
+                caller="commander",
+            )
+            self.assertTrue(rel_res.startswith("Lỗi Wazuh AR"))
+            self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "ISOLATED (LOCKED)")
+
+            keep_res = tool_wazuh_endpoint_response(
+                agent_id="003",
+                action="keep_isolated",
+                reason="Test keep fail",
+                caller="system",
+            )
+            self.assertTrue(keep_res.startswith("Lỗi Wazuh AR"))
+
+            ok_rev, dec_obj, rev_msg = revert_tactical_decision(
+                "DEC-9001",
+                reason="Human Gate unisolate attempt",
+                actor="SOC Commander",
+            )
+            self.assertFalse(ok_rev)
+            self.assertEqual(dec_obj, {})
+            self.assertEqual(STATE["tactical_decisions"][0]["status"], "ACTIVE")
+            self.assertIn("Lỗi Wazuh AR", rev_msg)
+            self.assertEqual(STATE["endpoint_containment"]["003"]["isolation_status"], "ISOLATED (LOCKED)")
 
 
 if __name__ == "__main__":

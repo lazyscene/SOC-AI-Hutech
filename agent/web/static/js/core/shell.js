@@ -52,9 +52,30 @@ function switchView(viewName, opts = {}) {
         selectedAlertId = '';
         alertBackContext = null;
     }
+    if (viewName === 'alerts' && typeof markAlertsAsSeen === 'function') {
+        markAlertsAsSeen();
+    }
     if (viewName === 'rooms' && !opts.preserveDetail) {
         roomsViewMode = 'list';
         isEditingRoomName = false;
+    }
+    if (viewName === 'controls' && !opts.preserveDetail) {
+        if (typeof resetControlsFilters === 'function') {
+            resetControlsFilters({ skipRender: true });
+        }
+        controlsSelectedDecisionId = '';
+    }
+
+    const mainEl = document.getElementById('app-main');
+    const isFullBleed = Boolean(VIEW_META[viewName]?.fullBleed);
+    if (mainEl) {
+        if (isFullBleed) {
+            mainEl.classList.remove('p-4', 'sm:p-5', 'space-y-5');
+            mainEl.classList.add('p-0', 'flex', 'flex-col', 'lg:overflow-hidden');
+        } else {
+            mainEl.classList.remove('p-0', 'flex', 'flex-col', 'lg:overflow-hidden');
+            mainEl.classList.add('p-4', 'sm:p-5', 'space-y-5', 'overflow-y-auto');
+        }
     }
 
     Object.keys(VIEW_META).forEach(k => {
@@ -80,6 +101,8 @@ function switchView(viewName, opts = {}) {
             topTitle.textContent = `Cases / ${selectedCaseId}`;
         } else if (viewName === 'alerts' && selectedAlertId) {
             topTitle.textContent = `Alerts / ${selectedAlertId}`;
+        } else if (viewName === 'controls' && controlsSelectedDecisionId) {
+            topTitle.textContent = `Controls & Approvals / ${controlsSelectedDecisionId}`;
         } else if (viewName === 'rooms' && roomsViewMode === 'detail' && selectedRoomId) {
             topTitle.textContent = `Contingency Rooms / ${selectedRoomId}`;
         } else {
@@ -93,6 +116,7 @@ function switchView(viewName, opts = {}) {
             renderDashboardStreamAndVerdicts(lastDashboardState);
         } else if (viewName === 'cases') renderCasesFromCache(false);
         else if (viewName === 'alerts' && typeof renderAlertsFromCache === 'function') renderAlertsFromCache(false);
+        else if (viewName === 'controls' && typeof renderControlsFromCache === 'function') renderControlsFromCache(false);
         else if (viewName === 'assets') renderAssetsFromCache(false);
         else if (viewName === 'rooms') renderContingencyRoomsFromCache(false);
         else if (viewName === 'misp') loadMispIocs();
@@ -106,6 +130,7 @@ function switchView(viewName, opts = {}) {
 function toggleMispPanel() { switchView('misp'); }
 function toggleCasePanel() { switchView('cases'); }
 function toggleAlertPanel() { switchView('alerts'); }
+function toggleControlsPanel() { switchView('controls'); }
 function toggleAssetPanel() { switchView('assets'); }
 function toggleRoomPanel(forceOpen = null) {
     if (forceOpen === false) switchView('dashboard');
@@ -131,6 +156,10 @@ function onGlobalSearchInput() {
         if (aSearch) aSearch.value = val;
         alertPage = 1;
         if (typeof renderAlertsFromCache === 'function') renderAlertsFromCache(true);
+    } else if (activeView === 'controls') {
+        const ctlSearch = document.getElementById('controls-search');
+        if (ctlSearch) ctlSearch.value = val;
+        if (typeof onControlsFilterChange === 'function') onControlsFilterChange();
     } else if (activeView === 'assets') {
         const aSearch = document.getElementById('asset-search');
         if (aSearch) aSearch.value = val;
@@ -144,10 +173,6 @@ function onGlobalSearchInput() {
             const rlSearch = document.getElementById('rooms-list-search');
             if (rlSearch) rlSearch.value = val;
             if (typeof onRoomsListFilterChange === 'function') onRoomsListFilterChange();
-        } else if (activeRoomSubTab === 'decisions') {
-            const dSearch = document.getElementById('room-dec-search');
-            if (dSearch) dSearch.value = val;
-            if (typeof onDecisionFilterChange === 'function') onDecisionFilterChange();
         } else if (activeRoomSubTab === 'cases') {
             const rcSearch = document.getElementById('room-cases-avail-search');
             if (rcSearch) rcSearch.value = val;

@@ -14,6 +14,7 @@ from core.case_manager import (
     extract_ports_from_alert,
 )
 from core.models import AlertEvent, safe_get, normalize_hash
+from core.case_features import extract_network_packet_info, record_network_event
 from core.network_utils import is_valid_ip
 from web.state import log_event
 
@@ -28,8 +29,101 @@ last_alert_time = {}
 IGNORED_FIM_PATHS = [
     "w32time\\securetimelimits",
     "/tmp/gdk-pixbuf-glycin-tmp.",
-    ".local/share/gvfs-metadata/"
+    ".local/share/gvfs-metadata/",
+    "/.cache/",
 ]
+
+_WAZUH_WIN_AR_PARENT_RE = re.compile(
+    r"^[a-z]:\\program files \(x86\)\\ossec-agent\\active-response\\bin\\"
+    r"(isolate-endpoint|unisolate-endpoint|quarantine-file|restore-file|kill-process)\.exe$",
+    re.IGNORECASE,
+)
+_WIN_UPDATE_DOWNLOAD_RE = re.compile(
+    r"^[a-z]:\\windows\\softwaredistribution\\download\\",
+    re.IGNORECASE,
+)
+_WIN_UPDATE_IMAGES = {
+    "svchost.exe",
+    "wuauclt.exe",
+    "tiworker.exe",
+    "usoclient.exe",
+    "mousocoreworker.exe",
+}
+
+
+def _clean_win_event_value(val) -> str:
+    """Chuẩn hóa chuỗi từ data.win.eventdata (bỏ escape JSON kép \\\" và \\\\)."""
+    if val is None or not isinstance(val, str):
+        return ""
+    s = val.strip().replace('\\"', '"')
+    is_unc = s.startswith("\\\\")
+    s = re.sub(r"\\{2,}", r"\\", s)
+    if is_unc and not s.startswith("\\\\"):
+        s = "\\" + s
+    return s.strip()
+
+
+def build_windows_event_full_log(data: dict) -> str:
+    """Trích xuất ngữ cảnh Windows Sysmon/EventChannel khi trường full_log bị bỏ trống."""
+    eventdata = safe_get(data, "data", "win", "eventdata")
+    if isinstance(eventdata, dict):
+        field_order = (
+            ("Image", "image"),
+            ("CommandLine", "commandLine"),
+            ("ParentImage", "parentImage"),
+            ("ParentCommandLine", "parentCommandLine"),
+            ("TargetFilename", "targetFilename"),
+            ("User", "user"),
+            ("ParentUser", "parentUser"),
+        )
+        parts = []
+        for label, key in field_order:
+            cleaned = _clean_win_event_value(eventdata.get(key))
+            if cleaned:
+                parts.append(f"{label}={cleaned}")
+        if parts:
+            return "Windows Sysmon/EventChannel: " + " | ".join(parts)
+
+    sys_msg = safe_get(data, "data", "win", "system", "message")
+    if isinstance(sys_msg, str) and sys_msg.strip():
+        return _clean_win_event_value(sys_msg)[:1500]
+    return ""
+
+
+def is_benign_windows_sysmon_noise(data: dict, rule_id: str, rule_groups: list) -> bool:
+    """
+    Lọc chặt nhiễu Sysmon Windows tại tầng Ingestion:
+    1. Rule 92043/92044 do chính Wazuh Active Response (.exe) chạy dưới quyền SYSTEM -> chống tự kích hoạt lặp lại.
+    2. Rule 92217/92219 do tiến trình Windows Update (svchost/wuauclt/...) tải bản vá vào SoftwareDistribution\\Download.
+    """
+    eventdata = safe_get(data, "data", "win", "eventdata")
+    if not isinstance(eventdata, dict):
+        return False
+
+    rid = str(rule_id or "").strip()
+    groups = set(str(g) for g in (rule_groups or []))
+
+    parent_image = _clean_win_event_value(eventdata.get("parentImage"))
+    parent_user = _clean_win_event_value(eventdata.get("parentUser"))
+    user = _clean_win_event_value(eventdata.get("user"))
+    image = _clean_win_event_value(eventdata.get("image"))
+    target_filename = _clean_win_event_value(eventdata.get("targetFilename"))
+
+    if (rid in ("92043", "92044") or "sysmon_eid1_detections" in groups):
+        effective_parent_user = (parent_user or user).lower()
+        if _WAZUH_WIN_AR_PARENT_RE.match(parent_image) and effective_parent_user == r"nt authority\system":
+            return True
+
+    if rid in ("92217", "92219"):
+        img_base = image.rsplit("\\", 1)[-1].lower() if image else ""
+        if (
+            _WIN_UPDATE_DOWNLOAD_RE.match(target_filename)
+            and user.lower() == r"nt authority\system"
+            and img_base in _WIN_UPDATE_IMAGES
+        ):
+            return True
+
+    return False
 
 def is_broadcast_or_ignored(ip_str: str) -> bool:
     """Kiểm tra IP có phải địa chỉ Broadcast, Multicast hoặc Host GPU cần bỏ qua không"""
@@ -165,7 +259,7 @@ def extract_ip(data: dict) -> str:
             return clean
 
     # Nếu là sự kiện mạng nhưng không có trong data, tìm trong full_log
-    full_log = data.get("full_log", "")
+    full_log = str(data.get("full_log") or "")
     ips = re.findall(r'\b(?:192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b', full_log)
     if ips:
         return ips[0]
@@ -248,6 +342,11 @@ def extract_hashes_and_metadata(data: dict, full_log: str = "") -> Tuple[Optiona
                 if h and "md5" not in hashes_dict:
                     hashes_dict["md5"] = h
 
+    if not file_path:
+        win_target_file = _clean_win_event_value(safe_get(data, "data", "win", "eventdata", "targetFilename"))
+        if win_target_file:
+            file_path = win_target_file
+
     win_hashes = safe_get(data, "data", "win", "eventdata", "hashes")
     if win_hashes:
         sysmon_parsed = extract_sysmon_hashes(win_hashes)
@@ -316,7 +415,13 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
     rule_id = str(rule.get("id", ""))
     level = int(rule.get("level", 0))
     rule_groups = rule.get("groups", [])
-    full_log = data.get("full_log", "")
+
+    if is_benign_windows_sysmon_noise(data, rule_id, rule_groups):
+        return None
+
+    full_log = str(data.get("full_log") or "")
+    if not full_log.strip():
+        full_log = build_windows_event_full_log(data)
 
     # Bóc tách Hash & File Metadata (Rule 3)
     primary_hash, file_hashes, file_path, event_type = extract_hashes_and_metadata(data, full_log)
@@ -326,11 +431,12 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
     agent_ip = str(safe_get(data, "agent", "ip") or "unknown")
     syscheck = safe_get(data, "syscheck")
 
-    process_name = (
+    raw_process_name = (
         safe_get(data, "syscheck", "audit", "process", "name") or
         safe_get(data, "data", "win", "eventdata", "image") or
         safe_get(data, "data", "audit", "exe")
     )
+    process_name = _clean_win_event_value(raw_process_name) if isinstance(raw_process_name, str) else raw_process_name
     raw_pid = (
         safe_get(data, "syscheck", "audit", "process", "id") or
         safe_get(data, "data", "win", "eventdata", "processId") or
@@ -348,6 +454,15 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
 
     # Xử lý FIM DELETED (Rule 553 hoặc event == deleted) (Rule 7)
     if rule_id == "553" or event_type == "deleted":
+        if file_path:
+            fp_del = str(file_path).strip().lower()
+            stale_keys = [
+                k for k in list(last_alert_time.keys())
+                if isinstance(k, tuple) and len(k) >= 3 and k[0] == "fim"
+                and k[1] == agent_name and str(k[2]).strip().lower() == fp_del
+            ]
+            for k in stale_keys:
+                last_alert_time.pop(k, None)
         log_event("FIM", f"File đã bị xóa trên {agent_name}: {file_path or 'unknown'}")
         return None
 
@@ -419,6 +534,27 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
     # - Với FIM giữ nguyên cooldown 60s cho cặp (agent, file, hash)
     # - Với cảnh báo mạng dùng ngưỡng 2s để luồng alert hợp lệ đi qua Case Manager gom nhóm & đếm số lượng mà không lặp SLM
     now = time.time()
+    if not is_fim and is_valid_ip(src_ip):
+        try:
+            pkt_info = extract_network_packet_info(data, full_log)
+            rec_src_port = _sp or pkt_info.get("src_port", 0)
+            rec_dest_port = _dp or pkt_info.get("dest_port", 0)
+            rec_dest_ip = dest_ip if is_valid_ip(dest_ip) else pkt_info.get("dest_ip", "")
+            record_network_event(
+                src_ip=src_ip,
+                dest_ip=rec_dest_ip,
+                src_port=rec_src_port,
+                dest_port=rec_dest_port,
+                proto=pkt_info.get("proto", ""),
+                tcp_flags=pkt_info.get("tcp_flags", ""),
+                is_tcp_syn=pkt_info.get("is_tcp_syn"),
+                rule_id=rule_id,
+                action=pkt_info.get("action", ""),
+                ts=now,
+            )
+        except Exception:
+            pass
+
     cooldown_window = ALERT_COOLDOWN_SECONDS if is_fim else 2
     if is_fim:
         cooldown_key = ("fim", agent_name, file_path or "unknown", primary_hash or "none")
@@ -469,6 +605,74 @@ def process_alert_event(data: dict, is_historical: bool = False, seen_ids: deque
     threading.Thread(target=run_agent_loop, args=(event.to_dict(),), daemon=True).start()
     return event
 
+def consume_new_alert_lines(file_obj, seen_ids: deque, on_event=process_alert_event) -> Tuple[int, bool]:
+    """
+    Đọc tuần tự các dòng JSON hoàn chỉnh (kết thúc bằng '\\n') từ file binary alerts.json.
+    Nếu gặp dòng đang ghi dở chưa có '\\n', tự seek ngược về đầu dòng đó và trả has_partial=True
+    để tránh cắt nửa dòng JSON và nuốt mất alert kế tiếp.
+    """
+    processed = 0
+    while True:
+        pos = file_obj.tell()
+        raw_line = file_obj.readline()
+        if not raw_line:
+            return processed, False
+        if not raw_line.endswith(b"\n"):
+            file_obj.seek(pos)
+            return processed, True
+
+        line_str = raw_line.decode("utf-8", errors="replace").strip()
+        if not line_str:
+            continue
+
+        try:
+            data = json.loads(line_str)
+        except json.JSONDecodeError as je:
+            log_event("WARNING", f"Bỏ qua dòng JSON lỗi trong alerts.json: {je} | preview={line_str[:120]!r}")
+            continue
+
+        try:
+            on_event(data, is_historical=False, seen_ids=seen_ids)
+        except Exception as ex:
+            log_event("ERROR", f"Lỗi xử lý cảnh báo Wazuh: {ex}")
+            continue
+
+        processed += 1
+
+
+def _seed_historical_alerts(file_obj, seen_ids: deque) -> int:
+    """Nạp seen_ids từ tối đa 20 dòng hoàn chỉnh cuối cùng khi khởi động và trả về byte offset an toàn."""
+    recent_lines = deque(maxlen=20)
+    last_complete_pos = 0
+    while True:
+        pos = file_obj.tell()
+        raw_line = file_obj.readline()
+        if not raw_line:
+            break
+        if not raw_line.endswith(b"\n"):
+            file_obj.seek(pos)
+            last_complete_pos = pos
+            break
+        last_complete_pos = file_obj.tell()
+        recent_lines.append(raw_line)
+
+    for raw_line in recent_lines:
+        line_str = raw_line.decode("utf-8", errors="replace").strip()
+        if not line_str:
+            continue
+        try:
+            data = json.loads(line_str)
+        except json.JSONDecodeError as je:
+            log_event("WARNING", f"Bỏ qua dòng JSON lịch sử lỗi trong alerts.json: {je}")
+            continue
+        try:
+            process_alert_event(data, is_historical=True, seen_ids=seen_ids)
+        except Exception as ex:
+            log_event("ERROR", f"Lỗi nạp cảnh báo lịch sử Wazuh: {ex}")
+
+    return last_complete_pos
+
+
 def tail_wazuh():
     while not os.path.exists(WAZUH_ALERT_FILE):
         time.sleep(2)
@@ -483,26 +687,20 @@ def tail_wazuh():
                 time.sleep(1)
                 continue
 
-            with open(WAZUH_ALERT_FILE, "r", encoding="utf-8", errors="ignore") as f:
+            with open(WAZUH_ALERT_FILE, "rb") as f:
                 current_ino = os.fstat(f.fileno()).st_ino
 
                 if first_open:
-                    # Đọc lại tối đa 20 dòng gần nhất khi khởi động để ghi nhận ID đã xử lý (historical)
-                    lines = f.readlines()
-                    recent_lines = lines[-20:] if len(lines) > 20 else lines
-                    for line in recent_lines:
-                        try:
-                            data = json.loads(line)
-                            process_alert_event(data, is_historical=True, seen_ids=seen_ids)
-                        except Exception:
-                            pass
-                    f.seek(0, os.SEEK_END)
+                    safe_pos = _seed_historical_alerts(f, seen_ids)
+                    f.seek(safe_pos)
                     first_open = False
 
+                partial_retries = 0
                 while True:
-                    line = f.readline()
-                    if not line:
-                        # Kiểm tra xem Wazuh có vừa xoay vòng (rotate) hoặc truncate file alerts.json không
+                    processed, has_partial = consume_new_alert_lines(f, seen_ids)
+
+                    if has_partial:
+                        partial_retries += 1
                         try:
                             st = os.stat(WAZUH_ALERT_FILE)
                             if st.st_ino != current_ino or st.st_size < f.tell():
@@ -510,14 +708,31 @@ def tail_wazuh():
                                 break
                         except FileNotFoundError:
                             break
-                        time.sleep(0.5)
+
+                        if partial_retries >= 40:
+                            stuck_raw = f.readline()
+                            stuck_str = stuck_raw.decode("utf-8", errors="replace").strip()
+                            if stuck_str:
+                                try:
+                                    data = json.loads(stuck_str)
+                                    process_alert_event(data, is_historical=False, seen_ids=seen_ids)
+                                except Exception as ex:
+                                    log_event("WARNING", f"Bỏ qua dòng chưa kết thúc xuống dòng quá 2s: {ex} | preview={stuck_str[:120]!r}")
+                            partial_retries = 0
+                        else:
+                            time.sleep(0.05)
                         continue
 
-                    try:
-                        data = json.loads(line)
-                        process_alert_event(data, is_historical=False, seen_ids=seen_ids)
-                    except Exception:
-                        pass
+                    partial_retries = 0
+                    if processed == 0:
+                        try:
+                            st = os.stat(WAZUH_ALERT_FILE)
+                            if st.st_ino != current_ino or st.st_size < f.tell():
+                                log_event("SYSTEM", "Phát hiện Wazuh xoay vòng file log alerts.json, tự động kết nối lại...")
+                                break
+                        except FileNotFoundError:
+                            break
+                        time.sleep(0.25)
         except Exception as e:
             log_event("ERROR", f"Lỗi luồng đọc Wazuh: {e}")
             time.sleep(2)

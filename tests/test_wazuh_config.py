@@ -162,6 +162,27 @@ class TestWazuhHeadlessConfig(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(s6_dir, "filebeat", "down")))
             self.assertTrue(os.path.exists(indexer_keep))
 
+    def test_local_rules_xml_suppresses_wazuh_ar_loop_and_windows_update_noise(self):
+        local_rules_path = os.path.join(PROJECT_ROOT, "configs", "wazuh", "local_rules.xml")
+        root = _parse_ossec_conf(local_rules_path)
+        rules = {r.attrib.get("id"): r for r in root.findall(".//rule")}
+        self.assertIn("100301", rules)
+        self.assertIn("100302", rules)
+
+        r_ar = rules["100301"]
+        self.assertEqual(r_ar.attrib.get("level"), "0")
+        self.assertEqual((r_ar.findtext("if_group") or "").strip(), "sysmon_eid1_detections")
+        ar_fields = {f.attrib.get("name"): (f.text or "") for f in r_ar.findall("field")}
+        self.assertIn("isolate-endpoint", ar_fields.get("win.eventdata.parentImage", ""))
+        self.assertIn("NT AUTHORITY", ar_fields.get("win.eventdata.parentUser", ""))
+
+        r_wu = rules["100302"]
+        self.assertEqual(r_wu.attrib.get("level"), "0")
+        self.assertEqual((r_wu.findtext("if_sid") or "").strip(), "92217, 92219")
+        wu_fields = {f.attrib.get("name"): (f.text or "") for f in r_wu.findall("field")}
+        self.assertIn("SoftwareDistribution", wu_fields.get("win.eventdata.targetFilename", ""))
+        self.assertIn("svchost", wu_fields.get("win.eventdata.image", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

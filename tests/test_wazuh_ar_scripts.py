@@ -268,6 +268,83 @@ class TestWazuhActiveResponseScripts(unittest.TestCase):
             self.assertIn("ISOLATED endpoint (mode=temp-isolate, manager_ip=192.168.171.34)", ar_text)
             self.assertIn("UNISOLATED endpoint (mode=release-network)", ar_text)
 
+    def test_windows_quarantine_source_includes_lock_recovery_and_protected_processes(self):
+        q_cs = os.path.join(
+            PROJECT_ROOT,
+            "client-settings",
+            "victim-windows-10",
+            "active-response",
+            "quarantine-file.cs",
+        )
+        with open(q_cs, "r", encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("ProtectedProcessNames", src)
+        self.assertIn("TerminateLockingProcessesForPath", src)
+        self.assertIn("MoveFileWithLockRecovery", src)
+        self.assertIn("catch (IOException", src)
+        self.assertIn("catch (UnauthorizedAccessException", src)
+        self.assertIn("FileAttributes.ReadOnly", src)
+        self.assertIn("!File.Exists(resolvedTarget)", src)
+        self.assertIn("FileShare.ReadWrite", src)
+        move_idx = src.index("MoveFileWithLockRecovery(")
+        self.assertLess(
+            src.index("TerminateLockingProcessesForPath(resolvedTarget)", move_idx),
+            src.index("File.Move(resolvedTarget, dest)", move_idx),
+        )
+
+    def test_windows_isolation_sources_capture_and_restore_profiles(self):
+        iso_cs = os.path.join(
+            PROJECT_ROOT,
+            "client-settings",
+            "victim-windows-10",
+            "active-response",
+            "isolate-endpoint.cs",
+        )
+        uniso_cs = os.path.join(
+            PROJECT_ROOT,
+            "client-settings",
+            "victim-windows-10",
+            "active-response",
+            "unisolate-endpoint.cs",
+        )
+        with open(iso_cs, "r", encoding="utf-8") as fh:
+            iso_src = fh.read()
+        with open(uniso_cs, "r", encoding="utf-8") as fh:
+            uniso_src = fh.read()
+
+        self.assertIn("CaptureFirewallProfiles", iso_src)
+        self.assertIn("advfirewall show allprofiles", iso_src)
+        self.assertIn("advfirewall set allprofiles state on", iso_src)
+        for profile in ("domainprofile", "privateprofile", "publicprofile"):
+            self.assertIn(profile, iso_src)
+            self.assertIn(profile, uniso_src)
+        self.assertIn("ValidPolicyRegex", uniso_src)
+        self.assertIn("firewallpolicy", uniso_src)
+
+        # Verify zero-gap firewall ordering in unisolate-endpoint.cs: restore policy BEFORE deleting allow rules
+        uniso_policy_idx = uniso_src.index("advfirewall set allprofiles firewallpolicy")
+        uniso_per_prof_idx = uniso_src.index("advfirewall set {0} firewallpolicy")
+        uniso_del_idx = uniso_src.index('advfirewall firewall delete rule name=')
+        self.assertLess(uniso_per_prof_idx, uniso_del_idx)
+        self.assertLess(uniso_policy_idx, uniso_del_idx)
+
+        # Verify zero-gap firewall ordering in isolate-endpoint.cs:
+        # 1) RestoreFirewallFromState restores policy BEFORE deleting allow rules
+        restore_start = iso_src.index("RestoreFirewallFromState(")
+        restore_end = iso_src.index("ExtractMode(", restore_start)
+        restore_fn = iso_src[restore_start:restore_end]
+        self.assertLess(
+            restore_fn.index("advfirewall set allprofiles firewallpolicy"),
+            restore_fn.index("advfirewall firewall delete rule name="),
+        )
+        # 2) Main updates allow rules in place via EnsureAllowRule without deleting before add
+        self.assertIn("EnsureAllowRule", iso_src)
+        self.assertIn('advfirewall firewall show rule name=', iso_src)
+        self.assertIn('advfirewall firewall set rule name=', iso_src)
+        main_src = iso_src[iso_src.index("public static int Main("):]
+        self.assertIn("EnsureAllowRule(", main_src)
+        self.assertNotIn("advfirewall firewall delete rule name=", main_src)
+
 
 if __name__ == "__main__":
     unittest.main()
