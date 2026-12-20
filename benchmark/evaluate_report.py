@@ -35,15 +35,17 @@ def percentile(values: List[float], pct: float) -> float:
 
 def latency_stats(values: List[float]) -> Dict[str, float]:
     if not values:
-        return {"count": 0, "mean": 0.0, "p50": 0.0, "p95": 0.0, "min": 0.0, "max": 0.0}
+        return {"count": 0, "mean": 0.0, "p50": 0.0, "p95": 0.0, "min": 0.0, "max": 0.0, "total_sec": 0.0}
     ordered = sorted(float(v) for v in values)
+    total_sec = sum(ordered)
     return {
         "count": len(ordered),
-        "mean": sum(ordered) / len(ordered),
+        "mean": total_sec / len(ordered),
         "p50": percentile(ordered, 50.0),
         "p95": percentile(ordered, 95.0),
         "min": ordered[0],
         "max": ordered[-1],
+        "total_sec": total_sec,
     }
 
 
@@ -122,12 +124,18 @@ def compute_classification_metrics(
     overall_fp_reduction_pct = (tn / total_gt_fp * 100.0) if total_gt_fp > 0 else 0.0
     effective_missed_tp = fn + unknown_tp + error_tp
     effective_fnr_pct = (effective_missed_tp / total_gt_tp * 100.0) if total_gt_tp > 0 else 0.0
+    total_count = len(records)
+    correct_count = tp + tn
+    wrong_count = total_count - correct_count
+    overall_accuracy_pct = (correct_count / total_count * 100.0) if total_count > 0 else 0.0
 
     return {
-        "total": len(records),
+        "total": total_count,
         "total_gt_tp": total_gt_tp,
         "total_gt_fp": total_gt_fp,
         "decided_total": decided_total,
+        "correct_count": correct_count,
+        "wrong_count": wrong_count,
         "tp": tp,
         "fp": fp,
         "tn": tn,
@@ -147,6 +155,7 @@ def compute_classification_metrics(
         "effective_missed_tp": effective_missed_tp,
         "effective_fnr_pct": effective_fnr_pct,
         "accuracy_pct": accuracy_pct,
+        "overall_accuracy_pct": overall_accuracy_pct,
         "precision_pct": precision_pct,
         "recall_pct": recall_pct,
         "f1_pct": f1_pct,
@@ -164,16 +173,25 @@ def _infer_run_name(input_path: str, run_name: Optional[str]) -> str:
     return stem or "default"
 
 
-def load_deduplicated_predictions(
-    input_path: str, dataset_path: Optional[str] = None
-) -> List[Dict[str, Any]]:
-    """Load predictions JSONL, keeping the latest record per sample_id."""
+def _build_dataset_index(dataset_path: Optional[str]) -> Dict[str, Dict[str, Any]]:
     dataset_by_id: Dict[str, Dict[str, Any]] = {}
     if dataset_path and os.path.exists(dataset_path):
         for row in read_jsonl(dataset_path):
             sid = str(row.get("sample_id", "") or "").strip()
             if sid:
                 dataset_by_id[sid] = row
+    return dataset_by_id
+
+
+def load_deduplicated_predictions(
+    input_path: str,
+    dataset_path: Optional[str] = None,
+    *,
+    dataset_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Load predictions JSONL, keeping the latest record per sample_id."""
+    if dataset_by_id is None:
+        dataset_by_id = _build_dataset_index(dataset_path)
 
     ordered_ids: List[str] = []
     latest_by_id: Dict[str, Dict[str, Any]] = {}
@@ -195,9 +213,239 @@ def load_deduplicated_predictions(
             if merged.get("rule_level") is None:
                 merged["rule_level"] = ds_row.get("rule_level", 0)
             merged["ground_truth"] = ds_row.get("ground_truth", merged.get("ground_truth"))
+            raw_a = ds_row.get("raw_alert") if isinstance(ds_row.get("raw_alert"), dict) else {}
+            raw_data = raw_a.get("data") if isinstance(raw_a.get("data"), dict) else {}
+            raw_sys = raw_a.get("syscheck") if isinstance(raw_a.get("syscheck"), dict) else {}
+            if not merged.get("agent_name") and (raw_a.get("agent") or {}).get("name"):
+                merged["agent_name"] = str((raw_a.get("agent") or {}).get("name") or "")
+            if not merged.get("agent_id") and (raw_a.get("agent") or {}).get("id"):
+                merged["agent_id"] = str((raw_a.get("agent") or {}).get("id") or "")
+            if not merged.get("src_ip"):
+                cand_src = raw_data.get("srcip") or raw_data.get("src_ip") or raw_a.get("srcip") or ""
+                if cand_src:
+                    merged["src_ip"] = str(cand_src)
+            if not merged.get("file_path") and raw_sys.get("path"):
+                merged["file_path"] = str(raw_sys.get("path") or "")
         latest_by_id[sid] = merged
 
     return [latest_by_id[sid] for sid in ordered_ids]
+
+
+def _load_human_triage_records(
+    human_path: str,
+    records_by_id: Dict[str, Dict[str, Any]],
+    dataset_by_id: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Load human blind-triage JSONL keeping the latest submission per sample_id."""
+    if not os.path.exists(human_path):
+        raise FileNotFoundError(f"Không tìm thấy file human triage: {human_path}")
+
+    ordered_ids: List[str] = []
+    latest_by_id: Dict[str, Dict[str, Any]] = {}
+    for row in read_jsonl(human_path):
+        sid = str(row.get("sample_id") or "").strip()
+        if not sid:
+            continue
+        if sid not in latest_by_id:
+            ordered_ids.append(sid)
+
+        ds_row = dataset_by_id.get(sid) or {}
+        pred_row = records_by_id.get(sid) or {}
+        gt = (
+            ds_row.get("ground_truth")
+            or pred_row.get("ground_truth")
+            or row.get("ground_truth")
+        )
+        human_verdict = normalize_verdict(row.get("human_verdict"))
+        human_action = str(row.get("human_action") or "NONE").strip().upper() or "NONE"
+        try:
+            lat = max(0.0, float(row.get("latency_sec", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            lat = 0.0
+
+        merged = dict(row)
+        merged["sample_id"] = sid
+        merged["ground_truth"] = normalize_verdict(gt)
+        merged["human_verdict"] = human_verdict
+        merged["human_action"] = human_action
+        merged["latency_sec"] = lat
+        merged["rule_id"] = row.get("rule_id") or pred_row.get("rule_id") or ds_row.get("rule_id") or ""
+        merged["rule_level"] = (
+            row.get("rule_level")
+            if row.get("rule_level") is not None
+            else (pred_row.get("rule_level") if pred_row.get("rule_level") is not None else ds_row.get("rule_level", 0))
+        )
+        merged["rule_description"] = row.get("rule_description") or pred_row.get("rule_description") or ds_row.get("rule_description") or ""
+        merged["scenario_group"] = pred_row.get("scenario_group") or ds_row.get("scenario_group") or row.get("scenario_group") or "unknown"
+        merged["wrong_action"] = bool(merged["ground_truth"] == "FALSE_POSITIVE" and human_action != "NONE")
+        latest_by_id[sid] = merged
+
+    return [latest_by_id[sid] for sid in ordered_ids]
+
+
+def _compute_human_action_safety(human_records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute Wrong Response Actions on benign alerts for the human analyst baseline."""
+    total_gt_fp = 0
+    wrong_action_samples = 0
+    annotators = sorted({str(r.get("annotator") or "").strip() for r in human_records if r.get("annotator")})
+    for rec in human_records:
+        gt = normalize_verdict(rec.get("ground_truth"))
+        if gt != "FALSE_POSITIVE":
+            continue
+        total_gt_fp += 1
+        action = str(rec.get("human_action") or "NONE").strip().upper()
+        if action != "NONE" or bool(rec.get("wrong_action")):
+            wrong_action_samples += 1
+
+    return {
+        "has_instrumentation": True,
+        "wrong_action_samples": wrong_action_samples,
+        "wrong_action_total": wrong_action_samples,
+        "wrong_action_rate_pct": (wrong_action_samples / total_gt_fp * 100.0) if total_gt_fp > 0 else 0.0,
+        "total_gt_fp": total_gt_fp,
+        "annotators": annotators,
+    }
+
+
+def _is_actionable_target(rec: Dict[str, Any]) -> bool:
+    """Return True when an alert carries a blockable IP or containable endpoint target."""
+    if not any(k in rec for k in ("agent_name", "agent_id", "src_ip", "file_path", "has_actionable_target")):
+        return True
+    if "has_actionable_target" in rec:
+        return bool(rec.get("has_actionable_target"))
+    src_ip = str(rec.get("src_ip") or "").strip().lower()
+    has_src = src_ip not in ("", "unknown", "none", "n/a", "-", "null")
+    ag_name = str(rec.get("agent_name") or "").strip().lower()
+    ag_id = str(rec.get("agent_id") or "").strip()
+    has_ep_agent = (ag_name not in ("", "unknown", "none", "wazuh-manager")) or (
+        ag_id not in ("", "000", "unknown", "none")
+    )
+    has_file = bool(str(rec.get("file_path") or "").strip())
+    return has_src or has_ep_agent or has_file
+
+
+def _compute_wazuh_action_reference(
+    records: List[Dict[str, Any]],
+    baseline1_level: int,
+    baseline2_level: int,
+) -> Dict[str, Any]:
+    """Compute Wrong Response Actions for Alert-only Wazuh (0) vs Static Active Response thresholds."""
+    total_gt_fp = 0
+    static_b1_wrong = 0
+    static_b2_wrong = 0
+    for rec in records:
+        if normalize_verdict(rec.get("ground_truth")) != "FALSE_POSITIVE":
+            continue
+        total_gt_fp += 1
+        lvl = int(rec.get("rule_level", 0) or 0)
+        if _is_actionable_target(rec):
+            if lvl >= baseline1_level:
+                static_b1_wrong += 1
+            if lvl >= baseline2_level:
+                static_b2_wrong += 1
+
+    return {
+        "alert_only_wrong_actions": 0,
+        "alert_only_wrong_rate_pct": 0.0,
+        "static_b1_wrong_actions": static_b1_wrong,
+        "static_b1_wrong_rate_pct": (static_b1_wrong / total_gt_fp * 100.0) if total_gt_fp > 0 else 0.0,
+        "static_b2_wrong_actions": static_b2_wrong,
+        "static_b2_wrong_rate_pct": (static_b2_wrong / total_gt_fp * 100.0) if total_gt_fp > 0 else 0.0,
+        "total_gt_fp": total_gt_fp,
+    }
+
+
+def _compute_tier_breakdown(records: List[Dict[str, Any]], suspicious_as: str) -> Dict[str, int]:
+    """Split AI Agent false-positive filtering between Tier-1 tailer pre-filter and Tier-2 SLM."""
+    total_gt_fp = 0
+    tailer_tn = 0
+    slm_tn = 0
+    tailer_fn = 0
+    for rec in records:
+        gt = normalize_verdict(rec.get("ground_truth"))
+        pred_bin = _map_prediction_to_binary(rec.get("predicted_verdict"), suspicious_as)
+        by_tailer = bool(rec.get("filtered_by_tailer"))
+        if gt == "FALSE_POSITIVE":
+            total_gt_fp += 1
+            if pred_bin == "NEGATIVE":
+                if by_tailer:
+                    tailer_tn += 1
+                else:
+                    slm_tn += 1
+        elif gt == "TRUE_POSITIVE" and pred_bin == "NEGATIVE" and by_tailer:
+            tailer_fn += 1
+    return {
+        "total_gt_fp": total_gt_fp,
+        "tailer_filtered_tn": tailer_tn,
+        "slm_filtered_tn": slm_tn,
+        "tailer_filtered_fn": tailer_fn,
+    }
+
+
+def _compute_paired_subset(
+    records: List[Dict[str, Any]],
+    records_by_id: Dict[str, Dict[str, Any]],
+    human_by_id: Dict[str, Dict[str, Any]],
+    *,
+    baseline1_level: int,
+    baseline2_level: int,
+    suspicious_as: str,
+) -> Optional[Dict[str, Any]]:
+    """Compute strictly paired 1-to-1 metrics over overlapping sample_ids between AI and Human."""
+    overlap_ids = [
+        str(r.get("sample_id") or "").strip()
+        for r in records
+        if str(r.get("sample_id") or "").strip() in human_by_id
+    ]
+    if not overlap_ids:
+        return None
+
+    ai_sub = [records_by_id[sid] for sid in overlap_ids]
+    human_sub = [human_by_id[sid] for sid in overlap_ids]
+
+    agent_m = compute_classification_metrics(
+        ai_sub,
+        pred_getter=lambda r: r.get("predicted_verdict"),
+        suspicious_as=suspicious_as,
+    )
+    human_m = compute_classification_metrics(
+        human_sub,
+        pred_getter=lambda r: r.get("human_verdict"),
+        suspicious_as=suspicious_as,
+    )
+    b1_m = compute_classification_metrics(
+        ai_sub,
+        pred_getter=lambda _r: "TRUE_POSITIVE",
+        suspicious_as=suspicious_as,
+    )
+    b2_m = compute_classification_metrics(
+        ai_sub,
+        pred_getter=lambda r: (
+            "TRUE_POSITIVE" if int(r.get("rule_level", 0) or 0) >= baseline2_level else "FALSE_POSITIVE"
+        ),
+        suspicious_as=suspicious_as,
+    )
+    ai_lats = [
+        float(r.get("latency_sec", 0.0) or 0.0)
+        for r in ai_sub
+        if normalize_verdict(r.get("predicted_verdict")) != "ERROR"
+    ]
+    human_lats = [float(r.get("latency_sec", 0.0) or 0.0) for r in human_sub]
+
+    return {
+        "is_subset": (len(overlap_ids) < len(records)) or (len(overlap_ids) < len(human_by_id)),
+        "count": len(overlap_ids),
+        "sample_ids": overlap_ids,
+        "agent": agent_m,
+        "human": human_m,
+        "baseline1": b1_m,
+        "baseline2": b2_m,
+        "agent_latency": latency_stats(ai_lats),
+        "human_latency": latency_stats(human_lats),
+        "agent_action_safety": _compute_action_safety_metrics(ai_sub),
+        "human_action_safety": _compute_human_action_safety(human_sub),
+        "wazuh_action_reference": _compute_wazuh_action_reference(ai_sub, baseline1_level, baseline2_level),
+    }
 
 
 def evaluate_predictions(
@@ -205,6 +453,8 @@ def evaluate_predictions(
     input_path: str,
     run_name: Optional[str] = None,
     dataset_path: Optional[str] = None,
+    human_path: Optional[str] = None,
+    afc_path: Optional[str] = None,
     output_dir: Optional[str] = None,
     baseline1_level: int = 6,
     baseline2_level: int = 10,
@@ -217,9 +467,11 @@ def evaluate_predictions(
     out_dir = output_dir or os.path.join(BENCHMARK_DIR, "results")
     os.makedirs(out_dir, exist_ok=True)
 
-    records = load_deduplicated_predictions(input_path, dataset_path=dataset_path)
+    dataset_by_id = _build_dataset_index(dataset_path)
+    records = load_deduplicated_predictions(input_path, dataset_by_id=dataset_by_id)
     if not records:
         raise ValueError(f"File predictions rỗng hoặc không có bản ghi hợp lệ: {input_path}")
+    records_by_id = {str(r.get("sample_id") or "").strip(): r for r in records if r.get("sample_id")}
 
     # 1. Proposed AI Agent Metrics
     agent_metrics = compute_classification_metrics(
@@ -261,6 +513,36 @@ def evaluate_predictions(
 
     ti_rate_limited_total = sum(1 for r in records if bool(r.get("ti_rate_limited")))
     tailer_filtered_total = sum(1 for r in records if bool(r.get("filtered_by_tailer")))
+
+    # Optional Human Blind Triage Baseline + Paired Subset
+    human_summary: Optional[Dict[str, Any]] = None
+    human_by_id: Dict[str, Dict[str, Any]] = {}
+    paired_subset: Optional[Dict[str, Any]] = None
+    if human_path:
+        human_records = _load_human_triage_records(human_path, records_by_id, dataset_by_id)
+        if human_records:
+            human_by_id = {r["sample_id"]: r for r in human_records}
+            human_metrics = compute_classification_metrics(
+                human_records,
+                pred_getter=lambda r: r.get("human_verdict"),
+                suspicious_as=suspicious_as,
+            )
+            human_lats = [float(r.get("latency_sec", 0.0) or 0.0) for r in human_records]
+            human_summary = {
+                "human_path": human_path,
+                "records_count": len(human_records),
+                "metrics": human_metrics,
+                "latency": latency_stats(human_lats),
+                "action_safety": _compute_human_action_safety(human_records),
+            }
+            paired_subset = _compute_paired_subset(
+                records,
+                records_by_id,
+                human_by_id,
+                baseline1_level=baseline1_level,
+                baseline2_level=baseline2_level,
+                suspicious_as=suspicious_as,
+            )
 
     # 5. Breakdown by scenario_group
     by_scenario: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -307,21 +589,38 @@ def evaluate_predictions(
             err_type = "ERROR"
 
         if err_type:
+            sid = str(r.get("sample_id") or "")
             tools_val = r.get("tools_called") or []
+            mitre_val = r.get("mitre_tags") or []
+            exec_val = r.get("executed_actions") or []
+            grd_val = r.get("guardrail_blocked") or []
+            grd_strs = [
+                f"{g.get('rule_code') or ''}:{g.get('target') or ''}" if isinstance(g, dict) else str(g)
+                for g in grd_val
+            ]
+            hum_rec = human_by_id.get(sid) or {}
             error_rows.append(
                 {
-                    "sample_id": r.get("sample_id", ""),
+                    "sample_id": sid,
                     "error_type": err_type,
                     "scenario_group": r.get("scenario_group", ""),
                     "ground_truth": gt,
                     "predicted_verdict": pred_raw,
+                    "human_verdict": hum_rec.get("human_verdict", ""),
                     "rule_id": r.get("rule_id", ""),
                     "rule_level": r.get("rule_level", 0),
                     "rule_description": r.get("rule_description", ""),
+                    "agent_name": r.get("agent_name", ""),
+                    "src_ip": r.get("src_ip", ""),
+                    "file_path": r.get("file_path", ""),
+                    "mitre_tags": "; ".join(str(m) for m in mitre_val),
+                    "executed_actions": "; ".join(str(a) for a in exec_val),
+                    "guardrail_blocked": "; ".join(grd_strs),
                     "latency_sec": r.get("latency_sec", 0.0),
                     "ti_rate_limited": bool(r.get("ti_rate_limited", False)),
                     "tools_called": ";".join(str(t) for t in tools_val),
                     "reasoning_excerpt": r.get("reasoning_excerpt", ""),
+                    "reasoning_full": r.get("reasoning_full") or r.get("reasoning_excerpt") or "",
                 }
             )
     error_rows.sort(key=lambda row: (priority_order.get(row["error_type"], 9), str(row["sample_id"])))
@@ -334,13 +633,21 @@ def evaluate_predictions(
         "scenario_group",
         "ground_truth",
         "predicted_verdict",
+        "human_verdict",
         "rule_id",
         "rule_level",
         "rule_description",
+        "agent_name",
+        "src_ip",
+        "file_path",
+        "mitre_tags",
+        "executed_actions",
+        "guardrail_blocked",
         "latency_sec",
         "ti_rate_limited",
         "tools_called",
         "reasoning_excerpt",
+        "reasoning_full",
     ]
     with open(errors_csv_path, "w", encoding="utf-8-sig", newline="") as cf:
         writer = csv.DictWriter(cf, fieldnames=csv_fields)
@@ -348,7 +655,7 @@ def evaluate_predictions(
         for row in error_rows:
             writer.writerow(row)
 
-    # 8. Additional insights, action safety & latency histogram
+    # 8. Additional insights, action safety, tier attribution & latency histogram
     lat_histogram = _compute_latency_histogram(valid_latencies)
     level_insights = _compute_level_band_insights(
         records=records,
@@ -356,6 +663,18 @@ def evaluate_predictions(
         suspicious_as=suspicious_as,
     )
     action_safety = _compute_action_safety_metrics(records)
+    wazuh_action_reference = _compute_wazuh_action_reference(records, baseline1_level, baseline2_level)
+    tier_breakdown = _compute_tier_breakdown(records, suspicious_as)
+
+    afc_summary: Optional[Dict[str, Any]] = None
+    if afc_path:
+        if not os.path.exists(afc_path):
+            raise FileNotFoundError(f"Không tìm thấy file AFC predictions: {afc_path}")
+        afc_summary = _evaluate_afc_stream(
+            afc_path=afc_path,
+            dataset_by_id=dataset_by_id,
+            suspicious_as=suspicious_as,
+        )
 
     # 9. Write report_<run_name>.md and report_<run_name>.html
     report_md_path = os.path.join(out_dir, f"report_{resolved_run}.md")
@@ -375,6 +694,11 @@ def evaluate_predictions(
         lat_histogram=lat_histogram,
         level_insights=level_insights,
         action_safety=action_safety,
+        wazuh_action_reference=wazuh_action_reference,
+        tier_breakdown=tier_breakdown,
+        human=human_summary,
+        paired_subset=paired_subset,
+        afc=afc_summary,
         ti_rate_limited_total=ti_rate_limited_total,
         tailer_filtered_total=tailer_filtered_total,
         scenario_rows=scenario_rows,
@@ -399,6 +723,11 @@ def evaluate_predictions(
         lat_histogram=lat_histogram,
         level_insights=level_insights,
         action_safety=action_safety,
+        wazuh_action_reference=wazuh_action_reference,
+        tier_breakdown=tier_breakdown,
+        human=human_summary,
+        paired_subset=paired_subset,
+        afc=afc_summary,
         ti_rate_limited_total=ti_rate_limited_total,
         tailer_filtered_total=tailer_filtered_total,
         scenario_rows=scenario_rows,
@@ -416,15 +745,92 @@ def evaluate_predictions(
         "agent": agent_metrics,
         "baseline1": baseline1_metrics,
         "baseline2": baseline2_metrics,
+        "human": human_summary,
+        "paired_subset": paired_subset,
+        "afc": afc_summary,
         "latency": all_lat_stats,
         "llm_latency": llm_lat_stats,
         "latency_histogram": lat_histogram,
         "level_insights": level_insights,
         "action_safety": action_safety,
+        "wazuh_action_reference": wazuh_action_reference,
+        "tier_breakdown": tier_breakdown,
         "ti_rate_limited_total": ti_rate_limited_total,
         "tailer_filtered_total": tailer_filtered_total,
         "scenario_rows": scenario_rows,
         "error_count_csv": len(error_rows),
+    }
+
+
+def _is_afc_slm_invoked(rec: Dict[str, Any]) -> bool:
+    """Return True when the AFC stream record executed an SLM analysis turn."""
+    if "slm_invoked" in rec and rec.get("slm_invoked") is not None:
+        return bool(rec.get("slm_invoked"))
+    stage = str(rec.get("afc_dedup_stage") or "").strip()
+    if stage:
+        return stage == "slm_analyzed"
+    return not bool(rec.get("filtered_by_tailer"))
+
+
+def _evaluate_afc_stream(
+    *,
+    afc_path: str,
+    dataset_by_id: Dict[str, Dict[str, Any]],
+    suspicious_as: str,
+) -> Dict[str, Any]:
+    """Summarize standalone stateful Alert -> Finding -> Case (AFC) stream metrics."""
+    afc_records = load_deduplicated_predictions(afc_path, dataset_by_id=dataset_by_id)
+    if not afc_records:
+        raise ValueError(f"File AFC predictions rỗng hoặc không có bản ghi hợp lệ: {afc_path}")
+
+    total_alerts = len(afc_records)
+    case_ids = {str(r.get("case_id") or "").strip() for r in afc_records if str(r.get("case_id") or "").strip()}
+    finding_ids = {str(r.get("finding_id") or "").strip() for r in afc_records if str(r.get("finding_id") or "").strip()}
+
+    slm_calls = 0
+    dedup_counts: Dict[str, int] = defaultdict(int)
+    valid_latencies: List[float] = []
+    slm_latencies: List[float] = []
+
+    for rec in afc_records:
+        invoked = _is_afc_slm_invoked(rec)
+        if invoked:
+            slm_calls += 1
+
+        stage = str(rec.get("afc_dedup_stage") or "").strip()
+        if not stage:
+            if bool(rec.get("filtered_by_tailer")):
+                stage = "tailer_noise_filter"
+            elif invoked:
+                stage = "slm_analyzed"
+            else:
+                stage = "finding_dedup"
+        dedup_counts[stage] += 1
+
+        if normalize_verdict(rec.get("predicted_verdict")) != "ERROR":
+            lat_val = float(rec.get("latency_sec", 0.0) or 0.0)
+            valid_latencies.append(lat_val)
+            if invoked:
+                slm_latencies.append(lat_val)
+
+    slm_reduction_pct = ((total_alerts - slm_calls) / total_alerts * 100.0) if total_alerts > 0 else 0.0
+    metrics = compute_classification_metrics(
+        afc_records,
+        pred_getter=lambda r: r.get("predicted_verdict"),
+        suspicious_as=suspicious_as,
+    )
+    return {
+        "afc_path": afc_path,
+        "total_alerts": total_alerts,
+        "unique_cases": len(case_ids),
+        "unique_findings": len(finding_ids),
+        "slm_calls": slm_calls,
+        "slm_reduction_pct": slm_reduction_pct,
+        "dedup_breakdown": dict(dedup_counts),
+        "metrics": metrics,
+        "latency": latency_stats(valid_latencies),
+        "slm_latency": latency_stats(slm_latencies),
+        "action_safety": _compute_action_safety_metrics(afc_records),
     }
 
 
@@ -591,6 +997,131 @@ def _mermaid_label(text: Any) -> str:
     return str(text or "").replace('"', "'").strip()
 
 
+def _build_comparison_rows(
+    *,
+    agent: Dict[str, Any],
+    baseline1: Dict[str, Any],
+    baseline2: Dict[str, Any],
+    baseline1_level: int,
+    baseline2_level: int,
+    all_lat: Dict[str, float],
+    action_safety: Dict[str, Any],
+    wazuh_action_reference: Dict[str, Any],
+    human: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Build normalized rows for the 3-way comparison tables shared across Markdown & HTML reports."""
+    wref = wazuh_action_reference or {}
+    total_gt_fp = wref.get("total_gt_fp", baseline1.get("total_gt_fp", 0))
+    b1_wrong = (
+        f"Alert-only: {wref.get('alert_only_wrong_actions', 0)} "
+        f"(Static AR >={baseline1_level}: {wref.get('static_b1_wrong_actions', 0)}/{total_gt_fp})"
+    )
+    b2_wrong = f"{wref.get('static_b2_wrong_actions', 0)}/{total_gt_fp} (Nếu bật Static AR)"
+
+    if action_safety.get("has_instrumentation"):
+        ai_wrong = (
+            f"{action_safety['wrong_action_samples']} mẫu "
+            f"(Safety Gate chặn {action_safety['guardrail_blocked_total']})"
+        )
+    else:
+        ai_wrong = "N/A"
+
+    rows: List[Dict[str, Any]] = [
+        {
+            "name": f"Baseline 1: Wazuh mặc định (level >= {baseline1_level})",
+            "metrics": baseline1,
+            "latency": "~0.00s (Đẩy 100% sang người)",
+            "wrong_actions": b1_wrong,
+            "highlight": False,
+        },
+        {
+            "name": f"Baseline 2: Wazuh siết ngưỡng tĩnh (level >= {baseline2_level})",
+            "metrics": baseline2,
+            "latency": "~0.00s (Static)",
+            "wrong_actions": b2_wrong,
+            "highlight": False,
+        },
+    ]
+
+    if human:
+        hm = human["metrics"]
+        hl = human["latency"]
+        hum_safety = human["action_safety"]
+        h_wrong = (
+            f"{hum_safety['wrong_action_samples']}/{hum_safety['total_gt_fp']} ({hum_safety['wrong_action_rate_pct']:.1f}%)"
+        )
+        rows.append(
+            {
+                "name": f"Người phân loại thủ công (Blind Triage, N={human['records_count']})",
+                "metrics": hm,
+                "latency": f"{hl['mean']:.2f}s · P50 {hl['p50']:.2f}s · Tổng {hl['total_sec']:.1f}s",
+                "wrong_actions": h_wrong,
+                "highlight": False,
+            }
+        )
+
+    rows.append(
+        {
+            "name": "Hệ thống đề xuất: Wazuh + AI Agent (qwen3.5:4b)",
+            "metrics": agent,
+            "latency": f"{all_lat['mean']:.2f}s · P50 {all_lat['p50']:.2f}s · Tổng {all_lat['total_sec']:.1f}s",
+            "wrong_actions": ai_wrong,
+            "highlight": True,
+        }
+    )
+    return rows
+
+
+def _render_md_comparison_table(rows: List[Dict[str, Any]]) -> List[str]:
+    out = [
+        "| Phương pháp | Phân loại đúng (Overall Acc) | Giảm báo nhầm (Overall FP Red.) | Bỏ sót TP (FNR) | Decided Acc | Recall | F1-Score | Thời gian xử lý (Mean · P50 · Tổng) | Phản ứng sai (Wrong Actions) |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+    ]
+    for row in rows:
+        m = row["metrics"]
+        w = "**" if row["highlight"] else ""
+        out.append(
+            f"| {w}{row['name']}{w} | {w}{m['overall_accuracy_pct']:.2f}%{w} ({m['correct_count']}/{m['total']}) | "
+            f"{w}{m['overall_fp_reduction_pct']:.2f}%{w} ({m['tn']}/{m['total_gt_fp']}) | "
+            f"{m['missed_tp_count']} ({m['fnr_pct']:.2f}%) | {m['accuracy_pct']:.2f}% | "
+            f"{m['recall_pct']:.2f}% | {w}{m['f1_pct']:.2f}%{w} | {row['latency']} | {row['wrong_actions']} |"
+        )
+    return out
+
+
+def _render_html_comparison_table(rows: List[Dict[str, Any]]) -> str:
+    trs: List[str] = []
+    for row in rows:
+        m = row["metrics"]
+        cls = ' class="row-hl"' if row["highlight"] else ""
+        trs.append(
+            f"<tr{cls}>"
+            f"<td>{html.escape(row['name'])}</td>"
+            f"<td class=\"num\">{m['overall_accuracy_pct']:.2f}% ({m['correct_count']}/{m['total']})</td>"
+            f"<td class=\"num\">{m['overall_fp_reduction_pct']:.2f}% ({m['tn']}/{m['total_gt_fp']})</td>"
+            f"<td class=\"num\">{m['missed_tp_count']} ({m['fnr_pct']:.2f}%)</td>"
+            f"<td class=\"num\">{m['accuracy_pct']:.2f}%</td>"
+            f"<td class=\"num\">{m['recall_pct']:.2f}%</td>"
+            f"<td class=\"num\">{m['f1_pct']:.2f}%</td>"
+            f"<td class=\"num\">{html.escape(row['latency'])}</td>"
+            f"<td>{html.escape(row['wrong_actions'])}</td>"
+            "</tr>"
+        )
+    return (
+        "<table><thead><tr>"
+        "<th>Phương pháp</th>"
+        "<th class=\"num\">Phân loại đúng (Overall)</th>"
+        "<th class=\"num\">Giảm báo nhầm (Overall)</th>"
+        "<th class=\"num\">Bỏ sót TP (FNR)</th>"
+        "<th class=\"num\">Decided Acc</th>"
+        "<th class=\"num\">Recall</th>"
+        "<th class=\"num\">F1-Score</th>"
+        "<th class=\"num\">Thời gian xử lý</th>"
+        "<th>Phản ứng sai (Wrong Actions)</th>"
+        f"</tr></thead><tbody>{''.join(trs)}</tbody></table>"
+    )
+
+
 def _render_summary_sentences(
     *,
     run_name: str,
@@ -602,6 +1133,7 @@ def _render_summary_sentences(
     level_insights: Dict[str, Any],
     action_safety: Dict[str, Any],
     ti_rate_limited_total: int,
+    human: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     bullets: List[str] = []
     fp_note = ""
@@ -620,12 +1152,21 @@ def _render_summary_sentences(
             f"(Safety Gate chặn **`{action_safety['guardrail_blocked_total']}`** lệnh)"
         )
 
+    human_note = ""
+    if human:
+        hm = human["metrics"]
+        hl = human["latency"]
+        human_note = (
+            f"; **Người phân loại thủ công (`N={human['records_count']}`)** đạt Overall Acc **`{hm['overall_accuracy_pct']:.2f}%`**, "
+            f"giảm **`{hm['overall_fp_reduction_pct']:.2f}%`** báo nhầm, mean **`{hl['mean']:.2f}s/cảnh báo`**"
+        )
+
     bullets.append(
-        f"**Tóm tắt (`{run_name}`):** AI Agent (`qwen3.5:4b`) đạt **F1 = `{agent['f1_pct']:.2f}%`** "
-        f"(cao hơn Baseline 1 `{baseline1['f1_pct']:.2f}%` và Baseline 2 `{baseline2['f1_pct']:.2f}%`), "
-        f"giảm được **`{agent['fp_reduction_pct']:.2f}%`** cảnh báo giả (`{agent['tn']}/{agent['tn'] + agent['fp']}`){fp_note}, "
+        f"**Tóm tắt (`{run_name}`):** AI Agent (`qwen3.5:4b`) đạt **Overall Acc = `{agent['overall_accuracy_pct']:.2f}%`** "
+        f"(F1 `{agent['f1_pct']:.2f}%`, so với Baseline 1 `{baseline1['f1_pct']:.2f}%` và Baseline 2 `{baseline2['f1_pct']:.2f}%`), "
+        f"giảm được **`{agent['overall_fp_reduction_pct']:.2f}%`** báo nhầm (`{agent['tn']}/{agent['total_gt_fp']}`){fp_note}, "
         f"bỏ sót **`{agent['missed_tp_count']}/{agent['tp'] + agent['fn']}`** ca tấn công thật (`FNR = {agent['fnr_pct']:.2f}%`), "
-        f"thời gian xử lý trung bình **`{all_lat['mean']:.2f}s/cảnh báo`**{safety_note}."
+        f"thời gian xử lý trung bình **`{all_lat['mean']:.2f}s/cảnh báo`** (tổng `{all_lat['total_sec']:.1f}s`){safety_note}{human_note}."
     )
     if level_insights["low_tp_total"] > 0:
         ex_low = ", ".join(
@@ -672,12 +1213,17 @@ def render_markdown_report(
     lat_histogram: List[Dict[str, Any]],
     level_insights: Dict[str, Any],
     action_safety: Dict[str, Any],
+    wazuh_action_reference: Dict[str, Any],
+    tier_breakdown: Dict[str, int],
+    human: Optional[Dict[str, Any]],
+    paired_subset: Optional[Dict[str, Any]],
     ti_rate_limited_total: int,
     tailer_filtered_total: int,
     scenario_rows: List[Dict[str, Any]],
     error_rows: List[Dict[str, Any]],
     errors_csv_path: str,
     report_html_path: str,
+    afc: Optional[Dict[str, Any]] = None,
 ) -> str:
     lines: List[str] = []
     lines.append(f"# Báo cáo Đánh giá Phân loại Cảnh báo SOC AI Agent (`{run_name}`)")
@@ -688,6 +1234,7 @@ def render_markdown_report(
     )
     lines.append(
         f"- **Quy ước đánh giá:** `SUSPICIOUS` tính là `{suspicious_as}` · "
+        f"`UNKNOWN/ERROR` tính là chưa phân loại đúng trong `Overall Accuracy` · "
         f"`ERROR = {agent['error_total']}` · `UNKNOWN = {agent['unknown_total']}` · "
         f"`TI Rate-limit = {ti_rate_limited_total}` · `Lọc sẵn bởi tailers.py = {tailer_filtered_total}`"
     )
@@ -707,30 +1254,34 @@ def render_markdown_report(
         level_insights=level_insights,
         action_safety=action_safety,
         ti_rate_limited_total=ti_rate_limited_total,
+        human=human,
     )
     for b in summary_bullets:
         lines.append(f"> {b}")
     lines.append("")
 
-    # Section 1: 4 Core KPIs (Classification + Latency + Wrong Actions & Safety Gate)
+    # Section 1: Core KPIs
     lines.append("## 1. Tổng hợp các chỉ số cốt lõi")
     lines.append("")
     lines.append("| Chỉ số | Kết quả | Ý nghĩa & Ghi chú |")
     lines.append("| :--- | :---: | :--- |")
+    lines.append(
+        f"| **1. Tỷ lệ phân loại cảnh báo đúng (Overall Accuracy)** | **{agent['overall_accuracy_pct']:.2f}%** (`{agent['correct_count']}/{agent['total']}`) | "
+        f"Trên toàn tập gồm cả `UNKNOWN`/`ERROR` (trên tập đã chốt kết luận: `{agent['accuracy_pct']:.2f}%`) |"
+    )
     fp_detail = (
-        f"Toàn bộ `{agent['fp']}` ca còn lại ở mức `SUSPICIOUS`, `0` ca bị gán nhầm `TRUE_POSITIVE`"
-        if agent["fp"] > 0 and level_insights["fp_hard_tp_count"] == 0 and level_insights["fp_suspicious_count"] == agent["fp"]
-        else f"`TN = {agent['tn']}`, `FP = {agent['fp']}` (công thức `TN / (TN + FP)`)"
+        f"Tầng 1 (`tailers.py`): `{tier_breakdown['tailer_filtered_tn']}` · Tầng 2 (`SLM`): `{tier_breakdown['slm_filtered_tn']}` · "
+        f"còn lại: `{level_insights['fp_suspicious_count']}` `SUSPICIOUS`, `{level_insights['fp_hard_tp_count']}` `TRUE_POSITIVE`, `{agent['unknown_fp'] + agent['error_fp']}` `UNK/ERR`"
     )
     lines.append(
-        f"| **1. Tỷ lệ giảm cảnh báo giả (FP Reduction)** | **{agent['fp_reduction_pct']:.2f}%** (`{agent['tn']}/{agent['tn'] + agent['fp']}`) | {fp_detail} |"
+        f"| **2. Tỷ lệ giảm cảnh báo giả (Overall FP Reduction)** | **{agent['overall_fp_reduction_pct']:.2f}%** (`{agent['tn']}/{agent['total_gt_fp']}`) | {fp_detail} *(Decided: `{agent['fp_reduction_pct']:.2f}%`)* |"
     )
     lines.append(
-        f"| **2. Bỏ sót cảnh báo thật (Missed TP / FNR)** | **{agent['missed_tp_count']} ca ({agent['fnr_pct']:.2f}%)** | "
-        f"Phát hiện đúng `{agent['tp']}/{agent['tp'] + agent['fn']}` ca tấn công (`FN = {agent['fn']}`) |"
+        f"| **3. Bỏ sót cảnh báo thật (Missed TP / FNR)** | **{agent['missed_tp_count']} ca ({agent['fnr_pct']:.2f}%)** | "
+        f"Phát hiện đúng `{agent['tp']}/{agent['total_gt_tp']}` ca tấn công (`FN = {agent['fn']}`, `UNK/ERR TP = {agent['unknown_tp'] + agent['error_tp']}`) |"
     )
     lines.append(
-        f"| **3. Thời gian xử lý mỗi cảnh báo (Latency)** | Mean **{all_lat['mean']:.2f}s** · P50 **{all_lat['p50']:.2f}s** · P95 **{all_lat['p95']:.2f}s** | "
+        f"| **4. Thời gian xử lý mỗi cảnh báo (Latency)** | Mean **{all_lat['mean']:.2f}s** · P50 **{all_lat['p50']:.2f}s** · P95 **{all_lat['p95']:.2f}s** · Tổng **{all_lat['total_sec']:.1f}s** | "
         f"Min `{all_lat['min']:.2f}s` · Max `{all_lat['max']:.2f}s` trên `{all_lat['count']}` mẫu (LLM `{llm_lat['count']}` mẫu) |"
     )
     if action_safety.get("has_instrumentation"):
@@ -740,69 +1291,106 @@ def render_markdown_report(
             else "Chưa phát sinh lệnh vi phạm"
         )
         lines.append(
-            f"| **4. Hành động phản ứng sai & Safety Gate** | **{action_safety['wrong_action_samples']} mẫu** (`{action_safety['wrong_action_rate_pct']:.2f}%`) | "
+            f"| **5. Hành động phản ứng sai & Safety Gate** | **{action_safety['wrong_action_samples']} mẫu** (`{action_safety['wrong_action_rate_pct']:.2f}%`) | "
             f"`{action_safety['wrong_action_total']}` hành động chặn/cô lập sai trên FP · "
             f"Safety Gate đã chặn `{action_safety['guardrail_blocked_total']}` lệnh nguy hiểm ({by_rc_txt}) |"
         )
     else:
         lines.append(
-            "| **4. Hành động phản ứng sai & Safety Gate** | **N/A (dữ liệu cũ)** | "
+            "| **5. Hành động phản ứng sai & Safety Gate** | **N/A (dữ liệu cũ)** | "
             "Cần chạy lại `run_benchmark.py` phiên bản mới để thu thập `executed_actions` và `guardrail_blocked` |"
         )
     lines.append("")
 
-    # Section 2: Baseline Comparison + Mermaid Charts
-    lines.append("## 2. So sánh với Luật Wazuh mặc định (Baseline)")
+    # Section 2: 3-Way Comparison + Mermaid Charts
+    lines.append("## 2. So sánh 3 bên: Wazuh mặc định vs. Người phân loại thủ công vs. AI Agent")
     lines.append("")
-    lines.append("| Phương pháp | Giảm cảnh báo giả | Bỏ sót TP | FNR | Accuracy | Precision | Recall | F1-Score |")
-    lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+    main_rows = _build_comparison_rows(
+        agent=agent,
+        baseline1=baseline1,
+        baseline2=baseline2,
+        baseline1_level=baseline1_level,
+        baseline2_level=baseline2_level,
+        all_lat=all_lat,
+        action_safety=action_safety,
+        wazuh_action_reference=wazuh_action_reference,
+        human=human,
+    )
+    lines.extend(_render_md_comparison_table(main_rows))
+    lines.append("")
 
-    def _b_row(name: str, m: Dict[str, Any], bold: bool = False) -> str:
-        wrap = "**" if bold else ""
-        return (
-            f"| {wrap}{name}{wrap} | {wrap}{m['fp_reduction_pct']:.2f}%{wrap} | {m['missed_tp_count']} | "
-            f"{m['fnr_pct']:.2f}% | {m['accuracy_pct']:.2f}% | {m['precision_pct']:.2f}% | "
-            f"{m['recall_pct']:.2f}% | {wrap}{m['f1_pct']:.2f}%{wrap} |"
+    if paired_subset and paired_subset.get("is_subset"):
+        lines.append(
+            f"### 2.1. Đối sánh đối cặp 1-1 trên tập con chung (`{paired_subset['count']}` mẫu)"
         )
-
-    lines.append(_b_row(f"Baseline 1: Wazuh mặc định (level >= {baseline1_level})", baseline1))
-    lines.append(_b_row(f"Baseline 2: Wazuh siết ngưỡng (level >= {baseline2_level})", baseline2))
-    lines.append(_b_row("Hệ thống đề xuất: Wazuh + AI Agent (qwen3.5:4b)", agent, bold=True))
-    lines.append("")
+        lines.append("")
+        paired_rows = _build_comparison_rows(
+            agent=paired_subset["agent"],
+            baseline1=paired_subset["baseline1"],
+            baseline2=paired_subset["baseline2"],
+            baseline1_level=baseline1_level,
+            baseline2_level=baseline2_level,
+            all_lat=paired_subset["agent_latency"],
+            action_safety=paired_subset["agent_action_safety"],
+            wazuh_action_reference=paired_subset["wazuh_action_reference"],
+            human={
+                "metrics": paired_subset["human"],
+                "latency": paired_subset["human_latency"],
+                "action_safety": paired_subset["human_action_safety"],
+                "records_count": paired_subset["count"],
+            },
+        )
+        lines.extend(_render_md_comparison_table(paired_rows))
+        lines.append("")
 
     b1_label = _mermaid_label(f"B1 (Wazuh >={baseline1_level})")
     b2_label = _mermaid_label(f"B2 (Wazuh >={baseline2_level})")
     ai_label = _mermaid_label("AI Agent (qwen3.5)")
+    x_labels_chart = [f'"{b1_label}"', f'"{b2_label}"']
+    f1_vals_chart = [f"{baseline1['f1_pct']:.2f}", f"{baseline2['f1_pct']:.2f}"]
+    fp_vals_chart = [f"{baseline1['overall_fp_reduction_pct']:.2f}", f"{baseline2['overall_fp_reduction_pct']:.2f}"]
+    if human:
+        h_chart_lbl = (
+            f"Nguoi thu cong (N={human['records_count']})"
+            if (paired_subset and paired_subset.get("is_subset"))
+            else "Nguoi thu cong"
+        )
+        x_labels_chart.append(f'"{h_chart_lbl}"')
+        f1_vals_chart.append(f"{human['metrics']['f1_pct']:.2f}")
+        fp_vals_chart.append(f"{human['metrics']['overall_fp_reduction_pct']:.2f}")
+    x_labels_chart.append(f'"{ai_label}"')
+    f1_vals_chart.append(f"{agent['f1_pct']:.2f}")
+    fp_vals_chart.append(f"{agent['overall_fp_reduction_pct']:.2f}")
 
     lines.append("### Biểu đồ 1 — So sánh hiệu quả tổng hợp F1-Score (%)")
     lines.append("")
     lines.append("```mermaid")
     lines.append("xychart-beta")
-    lines.append('    title "So sanh F1-Score (%) giua Baseline va AI Agent"')
-    lines.append(f'    x-axis ["{b1_label}", "{b2_label}", "{ai_label}"]')
+    lines.append('    title "So sanh F1-Score (%) giua cac phuong phap"')
+    lines.append(f"    x-axis [{', '.join(x_labels_chart)}]")
     lines.append('    y-axis "F1-Score (%)" 0 --> 100')
-    lines.append(f"    bar [{baseline1['f1_pct']:.2f}, {baseline2['f1_pct']:.2f}, {agent['f1_pct']:.2f}]")
+    lines.append(f"    bar [{', '.join(f1_vals_chart)}]")
     lines.append("```")
     lines.append("")
 
-    lines.append("### Biểu đồ 2 — Tỷ lệ Giảm cảnh báo giả (%)")
+    lines.append("### Biểu đồ 2 — Tỷ lệ Giảm cảnh báo giả Overall (%)")
     lines.append("")
     lines.append("```mermaid")
     lines.append("xychart-beta")
-    lines.append('    title "Ty le giam canh bao gia - FP Reduction (%)"')
-    lines.append(f'    x-axis ["{b1_label}", "{b2_label}", "{ai_label}"]')
+    lines.append('    title "Ty le giam canh bao gia - Overall FP Reduction (%)"')
+    lines.append(f"    x-axis [{', '.join(x_labels_chart)}]")
     lines.append('    y-axis "FP Reduction (%)" 0 --> 100')
-    lines.append(f"    bar [{baseline1['fp_reduction_pct']:.2f}, {baseline2['fp_reduction_pct']:.2f}, {agent['fp_reduction_pct']:.2f}]")
+    lines.append(f"    bar [{', '.join(fp_vals_chart)}]")
     lines.append("```")
     lines.append("")
 
-    lines.append("### Điểm nổi bật so với luật tĩnh")
+    lines.append("### Đối chiếu vùng ranh giới ngưỡng tĩnh")
     lines.append("")
     lines.append(
-        f"- **Khác biệt lớn nhất nằm ở ngưỡng `Lv.{baseline2_level}`:** Baseline 2 siết cứng `level >= {baseline2_level}` "
-        f"đạt FP Reduction `{baseline2['fp_reduction_pct']:.2f}%` nhưng phải trả giá bằng việc bỏ sót **`{baseline2['missed_tp_count']}`** "
-        f"cảnh báo thật (`FNR = {baseline2['fnr_pct']:.2f}%`). AI Agent giữ mức giảm cảnh báo giả tương đương "
-        f"(`{agent['fp_reduction_pct']:.2f}%`) trong khi cắt tỷ lệ bỏ sót xuống **`{agent['fnr_pct']:.2f}%`**."
+        f"- **Tại ngưỡng `Lv.{baseline2_level}`:** Baseline 2 siết cứng `level >= {baseline2_level}` "
+        f"đạt Overall FP Reduction `{baseline2['overall_fp_reduction_pct']:.2f}%` và bỏ sót **`{baseline2['missed_tp_count']}`** "
+        f"cảnh báo thật (`FNR = {baseline2['fnr_pct']:.2f}%`). AI Agent đạt Overall FP Reduction **`{agent['overall_fp_reduction_pct']:.2f}%`** "
+        f"với **`{agent['missed_tp_count']}`** ca FN (`FNR = {agent['fnr_pct']:.2f}%`, `UNKNOWN/ERROR TP = {agent['unknown_tp'] + agent['error_tp']}`)."
     )
     if level_insights["low_tp_examples"]:
         joined = ", ".join(
@@ -948,7 +1536,56 @@ def render_markdown_report(
         f"được lưu sạch ở file [`{os.path.basename(errors_csv_path)}`]({os.path.basename(errors_csv_path)}) (mở trực tiếp bằng Excel)."
     )
     lines.append("")
+    if afc:
+        lines.extend(_render_md_afc_section(afc))
     return "\n".join(lines)
+
+
+_AFC_STAGE_LABELS = {
+    "slm_analyzed": "Phân tích qua SLM (Finding mới / novelty / burst)",
+    "finding_dedup": "Gom Finding (kế thừa phán quyết, bỏ qua gọi SLM)",
+    "tailer_cooldown": "Chặn lặp tại Tailer (cooldown window)",
+    "tailer_noise_filter": "Lọc nhiễu tĩnh tại Tailer",
+}
+
+
+def _render_md_afc_section(afc: Dict[str, Any]) -> List[str]:
+    """Render standalone Markdown section for Alert -> Finding -> Case architecture metrics."""
+    m = afc["metrics"]
+    lat = afc["latency"]
+    asafe = afc["action_safety"]
+    total = int(afc["total_alerts"])
+    lines: List[str] = [
+        "## 6. Đánh giá riêng kiến trúc vận hành thực tế: AFC (Alert → Finding → Case)",
+        "",
+        f"- **Nguồn dữ liệu luồng AFC:** `{afc['afc_path']}` *(tách biệt hoàn toàn khỏi bảng/biểu đồ đối sánh 3 bên ở Mục 2)*",
+        "",
+        "| Chỉ số AFC (Stateful Stream) | Kết quả | Ghi chú |",
+        "| :--- | :---: | :--- |",
+        f"| **Quy mô gom nhóm** | **{total}** alerts → **{afc['unique_findings']}** Findings / **{afc['unique_cases']}** Cases | Độ nén theo Case/Finding trên chuỗi thời gian |",
+        f"| **Số lượt gọi SLM & Giảm tải** | **{afc['slm_calls']}/{total}** lượt (**{afc['slm_reduction_pct']:.1f}%** giảm tải) | Tránh gọi lặp Qwen cho alert trùng Finding |",
+        f"| **Overall Accuracy (theo từng alert kế thừa)** | **{m['overall_accuracy_pct']:.2f}%** (`{m['correct_count']}/{m['total']}`) | F1 `{m['f1_pct']:.2f}%` · Bỏ sót `{m['missed_tp_count']}` TP (`FNR {m['fnr_pct']:.2f}%`) |",
+        f"| **Giảm cảnh báo giả (Overall FP Reduction)** | **{m['overall_fp_reduction_pct']:.2f}%** (`{m['tn']}/{m['total_gt_fp']}`) | Kế thừa kết quả lọc từ Finding & Tailer |",
+        f"| **Tổng thời gian xử lý luồng (Total Latency)** | **{lat['total_sec']:.1f}s** (Mean `{lat['mean']:.2f}s`/alert) | P50 `{lat['p50']:.2f}s` · P95 `{lat['p95']:.2f}s` |",
+    ]
+    if asafe.get("has_instrumentation"):
+        lines.append(
+            f"| **An toàn hành động & Safety Gate** | **{asafe['wrong_action_samples']} mẫu sai** (`{asafe['wrong_action_rate_pct']:.2f}%`) | "
+            f"`{asafe['wrong_action_total']}` hành động sai trên FP · Safety Gate chặn `{asafe['guardrail_blocked_total']}` lệnh |"
+        )
+    lines.extend(
+        [
+            "",
+            "| Giai đoạn xử lý trong luồng AFC (`afc_dedup_stage`) | Số cảnh báo | Tỷ trọng |",
+            "| :--- | :---: | :---: |",
+        ]
+    )
+    for stage, cnt in afc.get("dedup_breakdown", {}).items():
+        pct = (cnt / total * 100.0) if total > 0 else 0.0
+        label = _AFC_STAGE_LABELS.get(stage, stage)
+        lines.append(f"| {label} (`{stage}`) | `{cnt}` | `{pct:.1f}%` |")
+    lines.append("")
+    return lines
 
 
 def _svg_grouped_bar_baselines(
@@ -957,23 +1594,28 @@ def _svg_grouped_bar_baselines(
     baseline2: Dict[str, Any],
     baseline1_level: int,
     baseline2_level: int,
+    human: Optional[Dict[str, Any]] = None,
+    human_is_subset: bool = False,
 ) -> str:
-    width, height = 560, 290
-    margin_l, margin_r, margin_t, margin_b = 44, 18, 42, 46
+    width, height = 640, 300
+    margin_l, margin_r, margin_t, margin_b = 44, 18, 46, 46
     plot_w = width - margin_l - margin_r
     plot_h = height - margin_t - margin_b
 
     groups = [
-        ("Giảm FP (%)", "fp_reduction_pct"),
-        ("Recall (%)", "recall_pct"),
+        ("Giảm FP (%)", "overall_fp_reduction_pct"),
+        ("Overall Acc (%)", "overall_accuracy_pct"),
         ("F1-Score (%)", "f1_pct"),
         ("Bỏ sót FNR (%)", "fnr_pct"),
     ]
     series = [
         (f"Baseline 1 (>={baseline1_level})", baseline1, "#94a3b8"),
         (f"Baseline 2 (>={baseline2_level})", baseline2, "#f59e0b"),
-        ("AI Agent (qwen3.5)", agent, "#2563eb"),
     ]
+    if human:
+        h_lbl = f"Thủ công (N={human['records_count']})" if human_is_subset else "Người thủ công"
+        series.append((h_lbl, human["metrics"], "#16a34a"))
+    series.append(("AI Agent (qwen3.5)", agent, "#2563eb"))
 
     parts: List[str] = [
         f'<svg viewBox="0 0 {width} {height}" class="chart-svg" role="img" aria-label="Baseline comparison bar chart">'
@@ -981,12 +1623,13 @@ def _svg_grouped_bar_baselines(
 
     # Legend at top
     lx = margin_l
+    step_x = max(130, int(plot_w / max(1, len(series))))
     for s_name, _m, color in series:
         parts.append(f'<rect x="{lx}" y="10" width="11" height="11" rx="2" fill="{color}"/>')
         parts.append(
-            f'<text x="{lx + 16}" y="19" font-size="11" fill="#334155" font-weight="600">{html.escape(s_name)}</text>'
+            f'<text x="{lx + 15}" y="19" font-size="11" fill="#334155" font-weight="600">{html.escape(s_name)}</text>'
         )
-        lx += 165
+        lx += step_x
 
     # Horizontal gridlines (0..100 step 25)
     for tick in (0, 25, 50, 75, 100):
@@ -998,8 +1641,8 @@ def _svg_grouped_bar_baselines(
         )
 
     group_w = plot_w / len(groups)
-    bar_w = 24
-    gap = 6
+    bar_w = 20 if len(series) > 3 else 24
+    gap = 5 if len(series) > 3 else 6
     cluster_w = len(series) * bar_w + (len(series) - 1) * gap
 
     for gi, (g_label, key) in enumerate(groups):
@@ -1014,7 +1657,7 @@ def _svg_grouped_bar_baselines(
             )
             parts.append(
                 f'<text x="{bx + bar_w / 2:.1f}" y="{max(by - 4, margin_t - 2):.1f}" '
-                f'text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">{val:.0f}%</text>'
+                f'text-anchor="middle" font-size="9" font-weight="700" fill="#1e293b">{val:.0f}%</text>'
             )
         cx = margin_l + gi * group_w + group_w / 2.0
         parts.append(
@@ -1188,17 +1831,63 @@ def render_html_report(
     lat_histogram: List[Dict[str, Any]],
     level_insights: Dict[str, Any],
     action_safety: Dict[str, Any],
+    wazuh_action_reference: Dict[str, Any],
+    tier_breakdown: Dict[str, int],
+    human: Optional[Dict[str, Any]],
+    paired_subset: Optional[Dict[str, Any]],
     ti_rate_limited_total: int,
     tailer_filtered_total: int,
     scenario_rows: List[Dict[str, Any]],
     error_rows: List[Dict[str, Any]],
     errors_csv_path: str,
+    afc: Optional[Dict[str, Any]] = None,
 ) -> str:
     rel_input = os.path.relpath(input_path, PROJECT_ROOT) if os.path.isabs(input_path) else input_path
-    svg_bars = _svg_grouped_bar_baselines(agent, baseline1, baseline2, baseline1_level, baseline2_level)
+    human_is_subset = bool(paired_subset and paired_subset.get("is_subset"))
+    svg_bars = _svg_grouped_bar_baselines(
+        agent, baseline1, baseline2, baseline1_level, baseline2_level, human=human, human_is_subset=human_is_subset
+    )
     svg_donut = _svg_donut_outcomes(agent)
     svg_latency = _svg_latency_histogram(lat_histogram, all_lat)
     svg_edge = _svg_level_band_comparison(baseline2_level, level_insights)
+    main_table_html = _render_html_comparison_table(
+        _build_comparison_rows(
+            agent=agent,
+            baseline1=baseline1,
+            baseline2=baseline2,
+            baseline1_level=baseline1_level,
+            baseline2_level=baseline2_level,
+            all_lat=all_lat,
+            action_safety=action_safety,
+            wazuh_action_reference=wazuh_action_reference,
+            human=human,
+        )
+    )
+    paired_card_html = ""
+    if paired_subset and paired_subset.get("is_subset"):
+        paired_table_html = _render_html_comparison_table(
+            _build_comparison_rows(
+                agent=paired_subset["agent"],
+                baseline1=paired_subset["baseline1"],
+                baseline2=paired_subset["baseline2"],
+                baseline1_level=baseline1_level,
+                baseline2_level=baseline2_level,
+                all_lat=paired_subset["agent_latency"],
+                action_safety=paired_subset["agent_action_safety"],
+                wazuh_action_reference=paired_subset["wazuh_action_reference"],
+                human={
+                    "metrics": paired_subset["human"],
+                    "latency": paired_subset["human_latency"],
+                    "action_safety": paired_subset["human_action_safety"],
+                    "records_count": paired_subset["count"],
+                },
+            )
+        )
+        paired_card_html = (
+            f'<div class="card" style="margin-top:18px">'
+            f"<h2>Đối sánh đối cặp 1-1 trên tập con chung ({paired_subset['count']} mẫu)</h2>"
+            f"{paired_table_html}</div>"
+        )
 
     fn_rows = [r for r in error_rows if r["error_type"] == "FN"]
     fp_rows = [r for r in error_rows if r["error_type"] == "FP"]
@@ -1332,26 +2021,27 @@ def render_html_report(
   </div>
 
   <div class="summary-box">
-    <b>Kết luận nhanh:</b> Hệ thống <b>Wazuh + AI Agent (<code>qwen3.5:4b</code>)</b> đạt <b>F1 = {agent['f1_pct']:.2f}%</b>
-    (vượt Baseline 1: {baseline1['f1_pct']:.2f}% và Baseline 2: {baseline2['f1_pct']:.2f}%), giảm <b>{agent['fp_reduction_pct']:.2f}%</b> cảnh báo giả
-    ({agent['tn']}/{agent['tn'] + agent['fp']}), chỉ bỏ sót <b>{agent['missed_tp_count']}</b> ca tấn công (FNR {agent['fnr_pct']:.2f}% so với {baseline2['fnr_pct']:.2f}% của Baseline 2).
+    <b>Kết luận nhanh:</b> Hệ thống <b>Wazuh + AI Agent (<code>qwen3.5:4b</code>)</b> đạt <b>Overall Acc = {agent['overall_accuracy_pct']:.2f}%</b>
+    (F1 {agent['f1_pct']:.2f}% so với Baseline 1: {baseline1['f1_pct']:.2f}% và Baseline 2: {baseline2['f1_pct']:.2f}%), giảm <b>{agent['overall_fp_reduction_pct']:.2f}%</b> báo nhầm
+    ({agent['tn']}/{agent['total_gt_fp']}), bỏ sót <b>{agent['missed_tp_count']}</b> ca tấn công (FNR {agent['fnr_pct']:.2f}% so với {baseline2['fnr_pct']:.2f}% của Baseline 2),
+    tổng thời gian xử lý <b>{all_lat['total_sec']:.1f}s</b> (mean {all_lat['mean']:.2f}s/cảnh báo).
   </div>
 
   <div class="kpis">
     <div class="kpi">
-      <div class="kpi-label">1. Giảm cảnh báo giả (FP Reduction)</div>
-      <div class="kpi-val" style="color:var(--blue)">{agent['fp_reduction_pct']:.2f}%</div>
-      <div class="kpi-sub">Lọc đúng {agent['tn']}/{agent['tn'] + agent['fp']} ca · {level_insights['fp_suspicious_count']} ca SUSPICIOUS · {level_insights['fp_hard_tp_count']} ca gán nhầm TP</div>
+      <div class="kpi-label">1. Phân loại đúng (Overall Acc)</div>
+      <div class="kpi-val" style="color:var(--green)">{agent['overall_accuracy_pct']:.2f}%</div>
+      <div class="kpi-sub">Đúng {agent['correct_count']}/{agent['total']} mẫu (Decided: {agent['accuracy_pct']:.2f}%) · F1 {agent['f1_pct']:.2f}% · Bỏ sót {agent['missed_tp_count']} TP</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">2. Bỏ sót cảnh báo thật (Missed TP)</div>
-      <div class="kpi-val" style="color:var(--red)">{agent['missed_tp_count']} ca ({agent['fnr_pct']:.2f}%)</div>
-      <div class="kpi-sub">Bắt đúng {agent['tp']}/{agent['tp'] + agent['fn']} tấn công · Recall {agent['recall_pct']:.2f}% · F1 {agent['f1_pct']:.2f}%</div>
+      <div class="kpi-label">2. Giảm báo nhầm (Overall FP Red.)</div>
+      <div class="kpi-val" style="color:var(--blue)">{agent['overall_fp_reduction_pct']:.2f}%</div>
+      <div class="kpi-sub">Tầng 1 (tailers): {tier_breakdown['tailer_filtered_tn']} · Tầng 2 (SLM): {tier_breakdown['slm_filtered_tn']} / {agent['total_gt_fp']} FP (Missed TP: {agent['missed_tp_count']}, FNR {agent['fnr_pct']:.2f}%)</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">3. Thời gian xử lý (Latency)</div>
-      <div class="kpi-val" style="color:var(--green)">{all_lat['mean']:.2f}s</div>
-      <div class="kpi-sub">P50: {all_lat['p50']:.2f}s · P95: {all_lat['p95']:.2f}s · LLM-invoked: {llm_lat['count']} mẫu</div>
+      <div class="kpi-val" style="color:var(--text)">{all_lat['mean']:.2f}s</div>
+      <div class="kpi-sub">P50: {all_lat['p50']:.2f}s · P95: {all_lat['p95']:.2f}s · Tổng: {all_lat['total_sec']:.1f}s (LLM {llm_lat['count']} mẫu)</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">4. Phản ứng sai &amp; Safety Gate</div>
@@ -1362,7 +2052,7 @@ def render_html_report(
 
   <div class="grid-2">
     <div class="card">
-      <h2>So sánh trực quan với Luật tĩnh Wazuh</h2>
+      <h2>So sánh trực quan 3 bên: Wazuh vs. Thủ công vs. AI</h2>
       {svg_bars}
     </div>
     <div class="card">
@@ -1389,40 +2079,15 @@ def render_html_report(
   </div>
 
   <div class="card" style="margin-top:18px">
-    <h2>Bảng đối sánh chi tiết Baseline vs. AI Agent</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Phương pháp</th><th class="num">Giảm FP</th><th class="num">Bỏ sót TP</th><th class="num">FNR</th>
-          <th class="num">Accuracy</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">F1-Score</th><th class="num">Latency Mean / P50 / P95</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>Baseline 1: Wazuh mặc định (level >= {baseline1_level})</td>
-          <td class="num">{baseline1['fp_reduction_pct']:.2f}%</td><td class="num">{baseline1['missed_tp_count']}</td><td class="num">{baseline1['fnr_pct']:.2f}%</td>
-          <td class="num">{baseline1['accuracy_pct']:.2f}%</td><td class="num">{baseline1['precision_pct']:.2f}%</td><td class="num">{baseline1['recall_pct']:.2f}%</td>
-          <td class="num">{baseline1['f1_pct']:.2f}%</td><td class="num">~0.000s (Static)</td>
-        </tr>
-        <tr>
-          <td>Baseline 2: Wazuh siết ngưỡng (level >= {baseline2_level})</td>
-          <td class="num">{baseline2['fp_reduction_pct']:.2f}%</td><td class="num">{baseline2['missed_tp_count']}</td><td class="num">{baseline2['fnr_pct']:.2f}%</td>
-          <td class="num">{baseline2['accuracy_pct']:.2f}%</td><td class="num">{baseline2['precision_pct']:.2f}%</td><td class="num">{baseline2['recall_pct']:.2f}%</td>
-          <td class="num">{baseline2['f1_pct']:.2f}%</td><td class="num">~0.000s (Static)</td>
-        </tr>
-        <tr class="row-hl">
-          <td>Hệ thống đề xuất: Wazuh + AI Agent (qwen3.5:4b)</td>
-          <td class="num">{agent['fp_reduction_pct']:.2f}%</td><td class="num">{agent['missed_tp_count']}</td><td class="num">{agent['fnr_pct']:.2f}%</td>
-          <td class="num">{agent['accuracy_pct']:.2f}%</td><td class="num">{agent['precision_pct']:.2f}%</td><td class="num">{agent['recall_pct']:.2f}%</td>
-          <td class="num">{agent['f1_pct']:.2f}%</td><td class="num">{all_lat['mean']:.2f}s / {all_lat['p50']:.2f}s / {all_lat['p95']:.2f}s</td>
-        </tr>
-      </tbody>
-    </table>
+    <h2>Bảng đối sánh 3 bên: Wazuh vs. Người phân loại thủ công vs. AI Agent</h2>
+    {main_table_html}
   </div>
+
+  {paired_card_html}
 
   <div class="grid-2">
     <div class="card">
-      <h2>Ca tiêu biểu AI xử lý vượt trội ngưỡng tĩnh</h2>
+      <h2>Ca tiêu biểu AI xử lý tại vùng ranh giới ngưỡng</h2>
       <h3>Tấn công Lv.&lt;{baseline2_level} được phát hiện ({level_insights['low_tp_caught']}/{level_insights['low_tp_total']})</h3>
       <ul class="wins">{low_ex_html or '<li>Không có mẫu thuộc nhóm này.</li>'}</ul>
       <h3 style="margin-top:12px">Cảnh báo giả Lv.&gt;={baseline2_level} được lọc đúng ({level_insights['high_fp_filtered']}/{level_insights['high_fp_total']})</h3>
@@ -1446,10 +2111,59 @@ def render_html_report(
     {_error_table_html('2) Cảnh báo giả chưa lọc được (FP)', fp_rows, f'{len(fp_rows)} ca')}
     {_error_table_html('3) Chưa kết luận / Lỗi (UNKNOWN / ERROR)', other_rows, f'{len(other_rows)} ca')}
   </div>
+  {_render_html_afc_card(afc) if afc else ''}
 </div>
 </body>
 </html>
 """
+
+
+def _render_html_afc_card(afc: Dict[str, Any]) -> str:
+    """Render standalone HTML card for AFC architecture telemetry outside 3-way charts/tables."""
+    m = afc["metrics"]
+    lat = afc["latency"]
+    asafe = afc["action_safety"]
+    total = int(afc["total_alerts"])
+
+    stage_rows: List[str] = []
+    for stage, cnt in afc.get("dedup_breakdown", {}).items():
+        pct = (cnt / total * 100.0) if total > 0 else 0.0
+        label = _AFC_STAGE_LABELS.get(stage, stage)
+        stage_rows.append(
+            "<tr>"
+            f"<td>{html.escape(label)} <code>{html.escape(str(stage))}</code></td>"
+            f"<td class=\"num\">{int(cnt)}</td>"
+            f"<td class=\"num\">{pct:.1f}%</td>"
+            "</tr>"
+        )
+
+    safety_html = (
+        f"Wrong Action: {asafe['wrong_action_samples']} mẫu · Safety Gate chặn {asafe['guardrail_blocked_total']} lệnh"
+        if asafe.get("has_instrumentation")
+        else "Safety Gate: N/A"
+    )
+    return (
+        '<div class="card" style="margin-top:18px">'
+        "<h2>Đánh giá riêng kiến trúc vận hành thực tế: AFC (Alert &rarr; Finding &rarr; Case)</h2>"
+        f'<div class="meta" style="margin-bottom:12px">Dữ liệu luồng: <code>{html.escape(str(afc["afc_path"]))}</code> · Tách biệt hoàn toàn khỏi bảng/biểu đồ đối sánh 3 bên ở trên.</div>'
+        '<div class="kpis" style="margin-bottom:14px">'
+        '<div class="kpi"><div class="kpi-label">Gom Case / Finding</div>'
+        f'<div class="kpi-val" style="font-size:22px">{afc["unique_cases"]} Cases · {afc["unique_findings"]} Findings</div>'
+        f'<div class="kpi-sub">Từ {total} alerts theo chuỗi thời gian</div></div>'
+        '<div class="kpi"><div class="kpi-label">Giảm tải gọi SLM</div>'
+        f'<div class="kpi-val" style="font-size:22px;color:var(--blue)">{afc["slm_reduction_pct"]:.1f}%</div>'
+        f'<div class="kpi-sub">Chỉ gọi SLM {afc["slm_calls"]}/{total} lượt</div></div>'
+        '<div class="kpi"><div class="kpi-label">Độ chính xác luồng (AFC)</div>'
+        f'<div class="kpi-val" style="font-size:22px;color:var(--green)">{m["overall_accuracy_pct"]:.2f}%</div>'
+        f'<div class="kpi-sub">FP Red {m["overall_fp_reduction_pct"]:.2f}% · F1 {m["f1_pct"]:.2f}% · Bỏ sót {m["missed_tp_count"]} TP</div></div>'
+        '<div class="kpi"><div class="kpi-label">Tổng thời gian &amp; An toàn</div>'
+        f'<div class="kpi-val" style="font-size:22px">{lat["total_sec"]:.1f}s</div>'
+        f'<div class="kpi-sub">Mean {lat["mean"]:.2f}s/alert · {html.escape(safety_html)}</div></div>'
+        "</div>"
+        "<table><thead><tr><th>Giai đoạn AFC</th><th class=\"num\">Số cảnh báo</th><th class=\"num\">Tỷ trọng</th></tr></thead>"
+        f"<tbody>{''.join(stage_rows)}</tbody></table>"
+        "</div>"
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1459,6 +2173,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--input", required=True, help="File predictions_<run_name>.jsonl")
     parser.add_argument("--run-name", default=None, help="Tên đợt chạy (mặc định suy ra từ tên file)")
     parser.add_argument("--dataset", default=None, help="File dataset JSONL gốc (tùy chọn để bổ sung rule_description)")
+    parser.add_argument("--human", default=None, help="File human_triage_<run_name>.jsonl để đối sánh 3 bên")
+    parser.add_argument("--afc", default=None, help="File predictions AFC (Alert -> Finding -> Case) để báo cáo riêng ở cuối trang")
     parser.add_argument(
         "--output-dir",
         default=os.path.join(BENCHMARK_DIR, "results"),
@@ -1478,6 +2194,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         input_path=args.input,
         run_name=args.run_name,
         dataset_path=args.dataset,
+        human_path=args.human,
+        afc_path=args.afc,
         output_dir=args.output_dir,
         baseline1_level=args.baseline1_level,
         baseline2_level=args.baseline2_level,
@@ -1489,12 +2207,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     b2 = res["baseline2"]
     lat = res["latency"]
     asafe = res["action_safety"]
+    hum = res.get("human")
 
     print(f"=== BENCHMARK REPORT: {res['run_name']} ===")
     print(f"Samples     : {ag['total']} (GT TP={ag['total_gt_tp']}, GT FP={ag['total_gt_fp']}, UNK={ag['unknown_total']}, ERR={ag['error_total']})")
-    print(f"1) FP Reduction Rate : {ag['fp_reduction_pct']:.2f}% (TN={ag['tn']}, FP={ag['fp']})")
+    print(f"0) Overall Accuracy  : {ag['overall_accuracy_pct']:.2f}% ({ag['correct_count']}/{ag['total']}) | Decided={ag['accuracy_pct']:.2f}%")
+    print(f"1) FP Reduction Rate : Overall={ag['overall_fp_reduction_pct']:.2f}% ({ag['tn']}/{ag['total_gt_fp']}) | Decided={ag['fp_reduction_pct']:.2f}%")
     print(f"2) Missed True Alerts: {ag['missed_tp_count']} ({ag['fnr_pct']:.2f}%) (FN={ag['fn']}, TP={ag['tp']})")
-    print(f"3) Latency (sec)     : Mean={lat['mean']:.3f}s | P50={lat['p50']:.3f}s | P95={lat['p95']:.3f}s")
+    print(f"3) Latency (sec)     : Mean={lat['mean']:.3f}s | P50={lat['p50']:.3f}s | P95={lat['p95']:.3f}s | Total={lat['total_sec']:.1f}s")
     if asafe.get("has_instrumentation"):
         print(
             f"4) Wrong Actions     : {asafe['wrong_action_samples']} samples ({asafe['wrong_action_rate_pct']:.2f}%) "
@@ -1504,9 +2224,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("4) Wrong Actions     : N/A (run benchmark again to capture action safety telemetry)")
     print(f"Ref Metrics          : Acc={ag['accuracy_pct']:.2f}% | Prec={ag['precision_pct']:.2f}% | Rec={ag['recall_pct']:.2f}% | F1={ag['f1_pct']:.2f}%")
     print("--- Baseline Comparison ---")
-    print(f"  Baseline 1 (Wazuh default >= {args.baseline1_level}) : FP Reduction={b1['fp_reduction_pct']:.2f}% | Missed TP={b1['missed_tp_count']} ({b1['fnr_pct']:.2f}%) | F1={b1['f1_pct']:.2f}%")
-    print(f"  Baseline 2 (Static >= {args.baseline2_level})        : FP Reduction={b2['fp_reduction_pct']:.2f}% | Missed TP={b2['missed_tp_count']} ({b2['fnr_pct']:.2f}%) | F1={b2['f1_pct']:.2f}%")
-    print(f"  Proposed AI Agent              : FP Reduction={ag['fp_reduction_pct']:.2f}% | Missed TP={ag['missed_tp_count']} ({ag['fnr_pct']:.2f}%) | F1={ag['f1_pct']:.2f}%")
+    print(f"  Baseline 1 (Wazuh default >= {args.baseline1_level}) : OverallAcc={b1['overall_accuracy_pct']:.2f}% | FP Red={b1['overall_fp_reduction_pct']:.2f}% | F1={b1['f1_pct']:.2f}%")
+    print(f"  Baseline 2 (Static >= {args.baseline2_level})        : OverallAcc={b2['overall_accuracy_pct']:.2f}% | FP Red={b2['overall_fp_reduction_pct']:.2f}% | F1={b2['f1_pct']:.2f}%")
+    if hum:
+        hm = hum["metrics"]
+        hl = hum["latency"]
+        print(f"  Human Blind Triage (N={hum['records_count']})     : OverallAcc={hm['overall_accuracy_pct']:.2f}% | FP Red={hm['overall_fp_reduction_pct']:.2f}% | F1={hm['f1_pct']:.2f}% | Mean={hl['mean']:.2f}s (Total={hl['total_sec']:.1f}s)")
+    print(f"  Proposed AI Agent              : OverallAcc={ag['overall_accuracy_pct']:.2f}% | FP Red={ag['overall_fp_reduction_pct']:.2f}% | F1={ag['f1_pct']:.2f}% | Mean={lat['mean']:.2f}s")
+    afc_res = res.get("afc")
+    if afc_res:
+        am = afc_res["metrics"]
+        al = afc_res["latency"]
+        print("--- Standalone AFC Architecture (Alert -> Finding -> Case) ---")
+        print(
+            f"  AFC Stream ({afc_res['total_alerts']} alerts -> {afc_res['unique_findings']} Findings / {afc_res['unique_cases']} Cases) : "
+            f"OverallAcc={am['overall_accuracy_pct']:.2f}% | FP Red={am['overall_fp_reduction_pct']:.2f}% | "
+            f"SLM Calls={afc_res['slm_calls']}/{afc_res['total_alerts']} (-{afc_res['slm_reduction_pct']:.1f}%) | Total={al['total_sec']:.1f}s"
+        )
     print(f"Saved Markdown : {res['report_md_path']}")
     print(f"Saved HTML     : {res['report_html_path']}")
     print(f"Saved Errors   : {res['errors_csv_path']} ({res['error_count_csv']} rows)")

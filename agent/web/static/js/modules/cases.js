@@ -380,7 +380,7 @@ function renderAttackGraphSvg(graph) {
         const lbl = escapeHtml(e.label || '');
         const lblSvg = lbl ? `
             <rect x="${mx - Math.min(54, lbl.length * 3.2 + 6)}" y="${my - 9}" width="${Math.min(108, lbl.length * 6.4 + 12)}" height="14" rx="4" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-            <text x="${mx}" y="${my + 1}" text-anchor="middle" fill="#cbd5e1" font-size="9" font-family="monospace">${lbl}</text>
+            <text x="${mx}" y="${my + 1}" text-anchor="middle" fill="#cbd5e1" font-size="9" font-family="'IBM Plex Mono', ui-monospace, monospace">${lbl}</text>
         ` : '';
         return `<path d="${d}" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#${markerId})" opacity="0.9"/>${lblSvg}`;
     }).join('');
@@ -394,9 +394,9 @@ function renderAttackGraphSvg(graph) {
         return `
             <g transform="translate(${p.x}, ${p.y})">
                 <rect width="${nodeW}" height="${nodeH}" rx="8" fill="${st.fill}" stroke="${st.stroke}" stroke-width="1.5"/>
-                <text x="10" y="15" fill="${st.tag}" font-size="8.5" font-weight="bold" font-family="monospace">${escapeHtml(st.badge)}</text>
-                <text x="10" y="31" fill="#f8fafc" font-size="11" font-weight="bold" font-family="sans-serif">${escapeHtml(titleTxt)}</text>
-                <text x="10" y="45" fill="#94a3b8" font-size="9.5" font-family="monospace">${escapeHtml(subTxt)}</text>
+                <text x="10" y="15" fill="${st.tag}" font-size="8.5" font-weight="bold" font-family="'IBM Plex Mono', ui-monospace, monospace">${escapeHtml(st.badge)}</text>
+                <text x="10" y="31" fill="#f8fafc" font-size="11" font-weight="bold" font-family="'IBM Plex Sans', system-ui, sans-serif">${escapeHtml(titleTxt)}</text>
+                <text x="10" y="45" fill="#94a3b8" font-size="9.5" font-family="'IBM Plex Mono', ui-monospace, monospace">${escapeHtml(subTxt)}</text>
             </g>
         `;
     }).join('');

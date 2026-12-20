@@ -1,6 +1,7 @@
 """Script 1: Extract & diversity-sample Wazuh alerts from alerts.json into benchmark JSONL."""
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -27,8 +28,10 @@ setup_agent_imports()
 from core.models import safe_get  # noqa: E402
 from watchers.tailers import (  # noqa: E402
     IGNORED_FIM_PATHS,
+    build_windows_event_full_log,
     extract_hashes_and_metadata,
     extract_ip,
+    is_benign_windows_sysmon_noise,
     should_ignore_alert,
 )
 
@@ -55,8 +58,9 @@ def _parse_sample_num(sample_id: Any) -> int:
 
 
 def iter_raw_alerts(input_path: str) -> Iterable[Dict[str, Any]]:
-    """Load raw alerts from NDJSON (.json/.jsonl) or a JSON array file."""
-    with open(input_path, "r", encoding="utf-8", errors="ignore") as f:
+    """Load raw alerts from NDJSON (.json/.jsonl/.json.gz) or a JSON array file."""
+    opener = gzip.open if input_path.lower().endswith(".gz") else open
+    with opener(input_path, "rt", encoding="utf-8", errors="ignore") as f:
         first_non_ws = ""
         while True:
             ch = f.read(1)
@@ -116,8 +120,13 @@ def is_alert_eligible(
     rule_groups = rule.get("groups") or []
     if not isinstance(rule_groups, list):
         rule_groups = []
+    if not include_ignored and is_benign_windows_sysmon_noise(data, rule_id, rule_groups):
+        return False, "benign_windows_sysmon_noise", None
+
     rule_desc = str(rule.get("description", "Cảnh báo an ninh") or "Cảnh báo an ninh")
     full_log = str(data.get("full_log", "") or "")
+    if not full_log.strip():
+        full_log = build_windows_event_full_log(data)
 
     primary_hash, _, file_path, event_type = extract_hashes_and_metadata(data, full_log)
     syscheck = safe_get(data, "syscheck")
@@ -340,6 +349,7 @@ def extract_alerts(
     written_rows: List[Dict[str, Any]] = []
     rule_counts: Dict[Tuple[str, int, str], int] = defaultdict(int)
 
+    source_file = os.path.basename(input_path)
     with open(output_path, mode, encoding="utf-8") as fh:
         for cand in selected:
             sample_id = f"BM-{next_num:04d}"
@@ -347,8 +357,10 @@ def extract_alerts(
             row = {
                 "sample_id": sample_id,
                 "ground_truth": default_label,
+                "ground_truth_reason": "",
                 "label_verified": False,
                 "scenario_group": scenario,
+                "source_file": source_file,
                 "rule_id": cand.rule_id,
                 "rule_level": cand.rule_level,
                 "rule_description": cand.rule_description,
