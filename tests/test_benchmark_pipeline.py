@@ -945,7 +945,7 @@ class TestBenchmarkEvaluateReport(unittest.TestCase):
             with open(res["report_md_path"], "r", encoding="utf-8") as mf:
                 md = mf.read()
             self.assertIn("Tỷ lệ giảm cảnh báo giả", md)
-            self.assertIn("Baseline 1", md)
+            self.assertIn("Baseline 1: Wazuh mặc định (đẩy 100% cảnh báo, không lọc)", md)
             self.assertIn("Baseline 2", md)
             self.assertIn("```mermaid", md)
             self.assertNotIn("Trích đoạn lý do", md)
@@ -1173,7 +1173,12 @@ class TestBenchmarkEvaluateReport(unittest.TestCase):
             with open(res["report_md_path"], "r", encoding="utf-8") as mf:
                 md = mf.read()
             sec2 = md.split("## 2.", 1)[1].split("## 3.", 1)[0]
-            self.assertNotIn("AFC", sec2)
+            sec2_table = sec2.split("### 2.1.", 1)[0].split("### Biểu đồ 1", 1)[0]
+            sec2_charts = sec2.split("### Biểu đồ 1", 1)[1]
+            self.assertIn("Tham khảo luồng thực tế: AFC", sec2_table)
+            afc_md_line = next(ln for ln in sec2_table.splitlines() if "Tham khảo luồng thực tế: AFC" in ln)
+            self.assertNotIn("**", afc_md_line)
+            self.assertNotIn("AFC", sec2_charts)
             self.assertIn("## 6. Đánh giá riêng kiến trúc vận hành thực tế: AFC", md)
             sec6 = md.split("## 6.", 1)[1]
             self.assertIn("87.50%", sec6)
@@ -1185,7 +1190,9 @@ class TestBenchmarkEvaluateReport(unittest.TestCase):
             svg_chunk = html_doc.split('aria-label="Baseline comparison bar chart"', 1)[1].split("</svg>", 1)[0]
             main_table_chunk = html_doc.split("Bảng đối sánh 3 bên:", 1)[1].split("</table>", 1)[0]
             self.assertNotIn("AFC", svg_chunk)
-            self.assertNotIn("AFC", main_table_chunk)
+            self.assertIn("Tham khảo luồng thực tế: AFC", main_table_chunk)
+            self.assertIn('<tr class="row-ref"><td>Tham khảo luồng thực tế: AFC', main_table_chunk)
+            self.assertNotIn('<tr class="row-hl"><td>Tham khảo luồng thực tế: AFC', main_table_chunk)
             self.assertIn("Đánh giá riêng kiến trúc vận hành thực tế: AFC", html_doc)
 
 

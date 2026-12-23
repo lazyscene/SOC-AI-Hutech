@@ -1008,6 +1008,7 @@ def _build_comparison_rows(
     action_safety: Dict[str, Any],
     wazuh_action_reference: Dict[str, Any],
     human: Optional[Dict[str, Any]] = None,
+    afc: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Build normalized rows for the 3-way comparison tables shared across Markdown & HTML reports."""
     wref = wazuh_action_reference or {}
@@ -1028,7 +1029,7 @@ def _build_comparison_rows(
 
     rows: List[Dict[str, Any]] = [
         {
-            "name": f"Baseline 1: Wazuh mặc định (level >= {baseline1_level})",
+            "name": "Baseline 1: Wazuh mặc định (đẩy 100% cảnh báo, không lọc)",
             "metrics": baseline1,
             "latency": "~0.00s (Đẩy 100% sang người)",
             "wrong_actions": b1_wrong,
@@ -1069,6 +1070,28 @@ def _build_comparison_rows(
             "highlight": True,
         }
     )
+
+    if afc:
+        al = afc["latency"]
+        asafe = afc["action_safety"]
+        afc_wrong = (
+            f"{asafe['wrong_action_samples']} mẫu (Safety Gate chặn {asafe['guardrail_blocked_total']})"
+            if asafe.get("has_instrumentation")
+            else "N/A"
+        )
+        rows.append(
+            {
+                "name": (
+                    f"Tham khảo luồng thực tế: AFC (Alert → Finding → Case, "
+                    f"SLM {afc['slm_calls']}/{afc['total_alerts']}, -{afc['slm_reduction_pct']:.1f}%)"
+                ),
+                "metrics": afc["metrics"],
+                "latency": f"{al['mean']:.2f}s · P50 {al['p50']:.2f}s · Tổng {al['total_sec']:.1f}s",
+                "wrong_actions": afc_wrong,
+                "highlight": False,
+                "muted": True,
+            }
+        )
     return rows
 
 
@@ -1093,7 +1116,7 @@ def _render_html_comparison_table(rows: List[Dict[str, Any]]) -> str:
     trs: List[str] = []
     for row in rows:
         m = row["metrics"]
-        cls = ' class="row-hl"' if row["highlight"] else ""
+        cls = ' class="row-hl"' if row["highlight"] else (' class="row-ref"' if row.get("muted") else "")
         trs.append(
             f"<tr{cls}>"
             f"<td>{html.escape(row['name'])}</td>"
@@ -1315,6 +1338,7 @@ def render_markdown_report(
         action_safety=action_safety,
         wazuh_action_reference=wazuh_action_reference,
         human=human,
+        afc=afc,
     )
     lines.extend(_render_md_comparison_table(main_rows))
     lines.append("")
@@ -1343,7 +1367,7 @@ def render_markdown_report(
         lines.extend(_render_md_comparison_table(paired_rows))
         lines.append("")
 
-    b1_label = _mermaid_label(f"B1 (Wazuh >={baseline1_level})")
+    b1_label = _mermaid_label("B1 (Wazuh 100%)")
     b2_label = _mermaid_label(f"B2 (Wazuh >={baseline2_level})")
     ai_label = _mermaid_label("AI Agent (qwen3.5)")
     x_labels_chart = [f'"{b1_label}"', f'"{b2_label}"']
@@ -1558,7 +1582,7 @@ def _render_md_afc_section(afc: Dict[str, Any]) -> List[str]:
     lines: List[str] = [
         "## 6. Đánh giá riêng kiến trúc vận hành thực tế: AFC (Alert → Finding → Case)",
         "",
-        f"- **Nguồn dữ liệu luồng AFC:** `{afc['afc_path']}` *(tách biệt hoàn toàn khỏi bảng/biểu đồ đối sánh 3 bên ở Mục 2)*",
+        f"- **Nguồn dữ liệu luồng AFC:** `{afc['afc_path']}` *(chi tiết nén luồng & giảm tải SLM của dòng tham khảo không nổi bật ở bảng chính Mục 2 — không gộp vào KPI chính hay biểu đồ đối sánh)*",
         "",
         "| Chỉ số AFC (Stateful Stream) | Kết quả | Ghi chú |",
         "| :--- | :---: | :--- |",
@@ -1609,7 +1633,7 @@ def _svg_grouped_bar_baselines(
         ("Bỏ sót FNR (%)", "fnr_pct"),
     ]
     series = [
-        (f"Baseline 1 (>={baseline1_level})", baseline1, "#94a3b8"),
+        ("Baseline 1 (Wazuh 100%)", baseline1, "#94a3b8"),
         (f"Baseline 2 (>={baseline2_level})", baseline2, "#f59e0b"),
     ]
     if human:
@@ -1861,6 +1885,7 @@ def render_html_report(
             action_safety=action_safety,
             wazuh_action_reference=wazuh_action_reference,
             human=human,
+            afc=afc,
         )
     )
     paired_card_html = ""
@@ -1989,6 +2014,7 @@ def render_html_report(
   th {{ background:#f1f5f9; color:#334155; font-weight:700; font-size:12px; }}
   .num {{ text-align:right; white-space:nowrap; }}
   tr.row-hl {{ background:#eff6ff; font-weight:700; }}
+  tr.row-ref {{ color:var(--muted); background:#f8fafc; }}
   .cm-grid {{ display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }}
   .cm-cell {{ border-radius:8px; padding:10px 12px; font-size:13px; }}
   .cm-tp {{ background:#dcfce7; color:#14532d; }}
@@ -2145,7 +2171,7 @@ def _render_html_afc_card(afc: Dict[str, Any]) -> str:
     return (
         '<div class="card" style="margin-top:18px">'
         "<h2>Đánh giá riêng kiến trúc vận hành thực tế: AFC (Alert &rarr; Finding &rarr; Case)</h2>"
-        f'<div class="meta" style="margin-bottom:12px">Dữ liệu luồng: <code>{html.escape(str(afc["afc_path"]))}</code> · Tách biệt hoàn toàn khỏi bảng/biểu đồ đối sánh 3 bên ở trên.</div>'
+        f'<div class="meta" style="margin-bottom:12px">Dữ liệu luồng: <code>{html.escape(str(afc["afc_path"]))}</code> · Chi tiết nén luồng &amp; giảm tải SLM của dòng tham khảo không nổi bật ở bảng chính (không gộp vào KPI chính hay biểu đồ đối sánh).</div>'
         '<div class="kpis" style="margin-bottom:14px">'
         '<div class="kpi"><div class="kpi-label">Gom Case / Finding</div>'
         f'<div class="kpi-val" style="font-size:22px">{afc["unique_cases"]} Cases · {afc["unique_findings"]} Findings</div>'
@@ -2224,7 +2250,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("4) Wrong Actions     : N/A (run benchmark again to capture action safety telemetry)")
     print(f"Ref Metrics          : Acc={ag['accuracy_pct']:.2f}% | Prec={ag['precision_pct']:.2f}% | Rec={ag['recall_pct']:.2f}% | F1={ag['f1_pct']:.2f}%")
     print("--- Baseline Comparison ---")
-    print(f"  Baseline 1 (Wazuh default >= {args.baseline1_level}) : OverallAcc={b1['overall_accuracy_pct']:.2f}% | FP Red={b1['overall_fp_reduction_pct']:.2f}% | F1={b1['f1_pct']:.2f}%")
+    print(f"  Baseline 1 (Wazuh default 100%)    : OverallAcc={b1['overall_accuracy_pct']:.2f}% | FP Red={b1['overall_fp_reduction_pct']:.2f}% | F1={b1['f1_pct']:.2f}%")
     print(f"  Baseline 2 (Static >= {args.baseline2_level})        : OverallAcc={b2['overall_accuracy_pct']:.2f}% | FP Red={b2['overall_fp_reduction_pct']:.2f}% | F1={b2['f1_pct']:.2f}%")
     if hum:
         hm = hum["metrics"]
